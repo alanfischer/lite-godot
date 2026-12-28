@@ -11,7 +11,7 @@
 //   D-pad up/down     forward / back          L / R          strafe
 //   D-pad left/right  turn                    A              jump (flying: up)
 //   Select + up/down  look up / down          B              swing or fire what is held (flying: down)
-//   Select + L / R    change the view         Start          fly from here / walk from here
+//   Select + L / R    change the view (Select first)   Start  fly from here / walk from here
 //   Select + A        the map's next camera   Select + left/right  the item before / after
 //   Select + B        use what is looked at, in a game that has it
 //   Select + Start    the game's menu, if it has one
@@ -169,6 +169,9 @@ uint32_t actions() {
 #endif
 	const uint16_t k = keys();
 	uint32_t a = 0;
+	// L or R held since before Select is a strafe, and Select for something else: not a change of view.
+	static uint16_t strafing;
+	strafing = k & (k & key_select ? strafing : key_l | key_r);
 #ifdef GBA_CHECK
 	if (k & check::quit)
 		return act_quit;
@@ -182,9 +185,9 @@ uint32_t actions() {
 			a |= act_item_prev;
 		if (k & key_right)
 			a |= act_item_next;
-		if (k & key_l)
+		if (k & ~strafing & key_l)
 			a |= act_view_prev;
-		if (k & key_r)
+		if (k & ~strafing & key_r)
 			a |= act_view_next;
 		if (k & key_a)
 			a |= act_next_camera;
