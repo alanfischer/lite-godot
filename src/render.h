@@ -102,9 +102,19 @@ int point_leaf(const int32_t pos[3]);
 // they stand in before render(). The walk goes front to back, and as it reaches each marked leaf
 // it calls leaf_reached(l), if set; open_mask then gives what nothing nearer has drawn of columns
 // [x0, x1) of rows [y0, y1): a bit a column, mask_words words a row; false if none is open. A leaf the
-// walk doesn't reach (out of view, or hidden whole) is never called for.
+// walk doesn't reach (out of view, or hidden whole) is never called for. Where brush entities
+// (brushes.h) are in the leaf too, it is called before each of them, and again after the last: a sprite takes
+// its mask the first time that reached(where it is) says nothing still to be drawn there hides it.
 void watch_leaf(int l, bool on);
 extern void (*leaf_reached)(int l);
+bool reached(const int32_t pos[3]);
+// The faces of brush entities that what is behind shows through (map::face_through) are drawn once all of that
+// has been, the farthest first. render() does it last of all, unless later: then whoever draws sprites into the
+// frame does it among them. through_count(), asked as a sprite's leaf is reached, is how many of the faces are nearer
+// than it, and draw_through(n) draws the farthest of those left till n are.
+void through_later(bool on);
+int through_count();
+void draw_through(int left);
 constexpr int mask_words = (max_width + 31) / 32;
 bool open_mask(int x0, int x1, int y0, int y1, uint32_t * out);
 

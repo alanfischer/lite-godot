@@ -18,6 +18,7 @@
 #include <hop_heightfield_lite_traceable.h>
 #include <hop_lite_level.h>
 
+#include "brushes.h"
 #include "ground_trace.h"
 #include "map.h"
 
@@ -73,19 +74,99 @@ struct ground_grids {
 using map_traceable = hopbsp::bsp_lite_traceable<units_per_metre>;
 using ground_traceable = hopbsp::heightfield_lite_traceable<ground_trace::heights, ground_grids, units_per_metre>;
 
-// The map's hulls and, if it has one, its ground, as one traceable.
-class level : public hopbsp::lite_level<map_traceable, ground_traceable, units_per_metre> {
+// The map's hulls, and those of its brush entities (brushes.h) that are solid, each where it stands: hulls of the same
+// blob, from their own roots, so the same trace, moved by where the entity is. As lite_level takes it.
+class map_and_brushes {
+public:
+	using move = hopbsp::lite_move<units_per_metre>;
+	using hit = hop::lite::trace_hit<F>;
+
+	map_and_brushes(const hopbsp::hull<F> * hulls, const F mins[3], const F maxs[3]) : map_(hulls, mins, maxs), one_(one_hulls_, mins, maxs) {
+		for (int i = 0; i < 4; ++i)
+			one_hulls_[i] = hulls[i];
+	}
+	void name(uintptr_t map, uintptr_t brush) {
+		map_.user_id = map;
+		one_.user_id = brush;
+	}
+
+	bool trace(hit & result, const move & m) {
+		bool inside = map_.trace(result, m);
+		if (!brushes::now.count)
+			return inside;
+		// The box the move sweeps, whole units, with two more round it: a hull can be that much wider than its mover.
+		int16_t lo[3], hi[3];
+		for (int i = 0; i < 3; ++i) {
+			const F a = m.a[i] < m.b[i] ? m.a[i] : m.b[i], b = m.a[i] < m.b[i] ? m.b[i] : m.a[i];
+			lo[i] = whole(((a.raw - m.e[i].raw) >> 16) - 2);
+			hi[i] = whole(((b.raw + m.e[i].raw) >> 16) + 3);
+		}
+		for (const brushes::one * b = brushes::now.list, * const end = b + brushes::now.count; b < end; ++b)
+			if (b->solid && b->mins[0] <= hi[0] && b->maxs[0] >= lo[0] && b->mins[2] <= hi[2] && b->maxs[2] >= lo[2] && b->mins[1] <= hi[1] &&
+			    b->maxs[1] >= lo[1])
+				inside |= meet(result, m, *b);
+		return inside;
+	}
+	void trace_segment(hit & result, const hop::segment<F> & seg) {
+		result = hit {};
+		trace(result, move(hop::rounded_box<F> {}, seg));
+	}
+	bool liquid_at(const F u[3]) const { return map_.liquid_at(u); }
+	// Whether a player whose box's centre is at u is inside b, solid or not just now.
+	bool holds(const brushes::one & b, const F u[3]) const {
+		constexpr int beyond[3] = { 16 + 3, 36 + 3, 16 + 3 }; // hull 1's halves, and as much more as trace() allows
+		for (int i = 0; i < 3; ++i)
+			if (const int at = u[i].raw >> 16; at < b.mins[i] - beyond[i] || at > b.maxs[i] + beyond[i])
+				return false;
+		const F in[3] = { u[0] - F::from_raw(b.at[0]), u[1] - F::from_raw(b.at[1]), u[2] - F::from_raw(b.at[2]) };
+		return hopbsp::hull_point_contents(one_hulls_[1], b.shape->heads[1], in) == hop_bsp::CONTENTS_SOLID;
+	}
+
+private:
+	map_traceable map_;
+	hopbsp::hull<F> one_hulls_[4]; // the entity's being traced
+	map_traceable one_;
+
+	static int16_t whole(int32_t v) { return static_cast<int16_t>(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
+
+	// What m meets of b, if that is before result, by lite_level's rules for its two.
+	bool meet(hit & result, move m, const brushes::one & b) {
+		const F rn[3] = { result.normal.x, result.normal.y, result.normal.z };
+		const bool sunk = result.hit && result.time == F {} && result.depth > F {};
+		const bool push_only = sunk && hopbsp::lite_into(m.d, rn) >= F {};
+		if (sunk && !push_only)
+			return false;
+		for (int i = 0; i < 4; ++i)
+			one_hulls_[i].root = b.shape->heads[i];
+		for (int i = 0; i < 3; ++i) {
+			m.a[i] -= F::from_raw(b.at[i]);
+			m.b[i] -= F::from_raw(b.at[i]);
+		}
+		hit s;
+		const bool inside = one_.trace(s, m);
+		const F sn[3] = { s.normal.x, s.normal.y, s.normal.z };
+		if (push_only ? inside || s.hit
+		              : inside || (s.hit && (!result.hit || s.time < result.time ||
+		                                     (s.time == result.time && hopbsp::lite_into(m.d, sn) < hopbsp::lite_into(m.d, rn)))))
+			result = s;
+		return inside;
+	}
+};
+
+// The map's hulls, its brush entities' and, if it has one, its ground, as one traceable.
+class level : public hopbsp::lite_level<map_and_brushes, ground_traceable, units_per_metre> {
 public:
 	// What a hit's user_id names.
 	static constexpr uintptr_t hit_map = 1;
 	static constexpr uintptr_t hit_ground = 2;
+	static constexpr uintptr_t hit_brush = 3;
 
 	// hulls: the map's four (hulls::load_hulls). ground: the map's, or null. mins, maxs: the
 	// level's bound in map units (bound_of), for the world's cull.
 	level(const hopbsp::hull<F> * hulls, const map::ground * ground, const F mins[3], const F maxs[3])
 	    : lite_level(&map_, ground ? &ground_ : nullptr, mins, maxs), grids_ { ground }, map_(hulls, mins, maxs),
 	      ground_(ground_grids { ground }, ground ? ground_trace::water_level(*ground) : F {}, mins, maxs) {
-		map_.user_id = hit_map;
+		map_.name(hit_map, hit_brush);
 		ground_.user_id = hit_ground;
 	}
 
@@ -107,12 +188,14 @@ public:
 		return !hit.hit;
 	}
 
+	bool holds(const brushes::one & b, const F u[3]) const { return map_.holds(b, u); }
+
 	level(const level &) = delete; // it points at its own parts
 	level & operator=(const level &) = delete;
 
 private:
 	ground_grids grids_;
-	map_traceable map_;
+	map_and_brushes map_;
 	ground_traceable ground_;
 };
 

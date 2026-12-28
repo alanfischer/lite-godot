@@ -11,7 +11,7 @@ uint32_t mask_cycles, draw_cycles;
 
 namespace {
 
-constexpr int max_shown = 100; // the game gives at most cast.h's max_visible, 100
+constexpr int max_shown = 100; // of what the game gives (app::sprites): the rest are left out
 using renderer::mask_words; // a mask's row: a bit a column
 constexpr int pool_words = 3072; // the frame's masks, 12 KB: 6 sprites the height of the screen
 constexpr int fog_steps = 8;
@@ -30,6 +30,7 @@ struct shown {
 	// After its mask in pool: for each of its columns, the top row of the ground nearer than it
 	// (ground.h's watch). From there down the ground hides it.
 	const uint8_t * tops;
+	int16_t through; // how many of the faces it can be seen through are nearer (renderer::through_count)
 };
 shown list[max_shown];
 int count;
@@ -146,7 +147,7 @@ void reached(int l) {
 	const sprites::screen to { nullptr, 0, 0, 0, 2, 2 }; // the frame's own columns and rows
 	for (int k = 0; k < count; k++) {
 		shown & s = list[k];
-		if (s.leaf != l || s.mask >= 0)
+		if (s.leaf != l || s.mask >= 0 || !renderer::reached(s.it->feet))
 			continue;
 		if (!(s.it->sheet == sprites::spot_sheet ? sprites::place_spot(to, s.it->feet, s.it->radius, s.at)
 		                                        : sprites::place(to, s.it->sheet, s.it->feet, s.at)))
@@ -163,6 +164,7 @@ void reached(int l) {
 		if (!renderer::open_mask(s.x0, s.x1, s.y0, s.y1, pool + pool_used))
 			continue; // hidden whole
 		s.mask = pool_used;
+		s.through = static_cast<int16_t>(renderer::through_count());
 		uint8_t * const tops = reinterpret_cast<uint8_t *>(pool + s.mask + words);
 		s.tops = tops;
 		pool_used += words + top_words;
@@ -317,17 +319,18 @@ void ahead(const sprites::item * items, int n) {
 	unwatch();
 	pool_used = 0;
 	renderer::leaf_reached = reached;
+	renderer::through_later(true); // draw() has them, among the sprites
 	for (int i = 0; i < n && count < max_shown; i++) {
 		sprites::sheet_info info;
 		if (items[i].sheet != sprites::spot_sheet && sprites::info_of(items[i].sheet, info) &&
 		    (info.flags & sprites::flag_screen)) {
-			list[count++] = shown { &items[i], -1, {}, 0, 0, 0, 0, -1, nullptr };
+			list[count++] = shown { &items[i], -1, {}, 0, 0, 0, 0, -1, nullptr, 0 };
 			continue;
 		}
 		const int leaf = leaf_of(items[i].feet);
 		if (leaf <= 0)
 			continue;
-		list[count++] = shown { &items[i], leaf, {}, 0, 0, 0, 0, -1, nullptr };
+		list[count++] = shown { &items[i], leaf, {}, 0, 0, 0, 0, -1, nullptr, 0 };
 		renderer::watch_leaf(leaf, true);
 	}
 }
@@ -337,9 +340,12 @@ void draw(uint16_t * fb) {
 	for (int k = 0; k < count; k++) { // the farthest first
 		const shown & s = list[k];
 		if (s.leaf < 0) { // the game gives it last
+			renderer::draw_through(0);
 			draw_on_screen(fb, *s.it);
 			continue;
 		}
+		if (s.mask >= 0)
+			renderer::draw_through(s.through);
 		if (s.it->sheet == sprites::spot_sheet) {
 			if (s.mask < 0)
 				continue;
@@ -385,6 +391,7 @@ void draw(uint16_t * fb) {
 			draw_columns(l, { fb, pool + s.mask, mask_words, s.y0, s.tops - s.x0, colours_of(s.it->sheet, step, info, scratch) });
 		}
 	}
+	renderer::draw_through(0);
 	unwatch();
 	draw_cycles += gba::cycles() - t0;
 }

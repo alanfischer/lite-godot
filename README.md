@@ -53,9 +53,10 @@ The axes are Godot's, x, y up and z, and so are the yaws (`rotation.y`: 0 faces 
 x, y, z become -x, z, y, as in goldsrc-godot, still in map units, 40 to the metre. hop's and pmove's
 headers default to a BSP's z up, so they are built with `HOPBSP_UP=1` and `PMOVE_UP=1` (`lite.mk`).
 
-The map is its fixed geometry: brush entities (doors, glass) are neither drawn nor walked on yet, though
-the game has their entities. The player climbs its `func_ladder`s, trigger bodies in the simulator as an
-`Area3D` is in Godot.
+The map's brush entities (doors, glass, crystals) are drawn, stand in the way and can move, all of them
+alike (`brushes.h`): the game moves one or takes it away, and it is drawn and walked into where it is. They
+slide but don't turn, and one that moves doesn't carry or push whoever it meets: the game sees to that. The
+player climbs the map's `func_ladder`s, trigger bodies in the simulator as an `Area3D` is in Godot.
 
 What only a machine has is kept from the rest: its start-up, screen, keys and sound. The GBA's is in
 `gba/`, for every game (below). The fx-CG50's is still Wanderyn's, in its `cg50/`.
@@ -82,6 +83,8 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `src/platform.h` | what the game needs of a machine (above) |
 | `src/walk.cpp`, `walk.h` | the player between frames, and the walk's check (`walk::script_hash`, WALK_HASH) |
 | `src/render.cpp`, `render.h`, `map.h` | the renderer and the map blob's layout |
+| `src/pushers.h` | sliding a brush entity with the players who stand on it or are in its way |
+| `src/brushes.h` | the map's brush entities: where each is, whether it is shown and solid |
 | `src/ground.cpp`, `ground.h` | a terrain's columns (C loops; a GBA build brings its own ARM one), and for the GBA's sprites the ground's top in each column nearer than a depth (`watch`) |
 | `src/hud.cpp`, `hud.h` | the HUD font and the frame-rate text (`hud::tenths`) |
 | `src/flight.h` | turning, looking and flying |
@@ -106,7 +109,8 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `tools/contact_sheet.py` | tiles frames into one PNG |
 | `pc/main.cpp` | the renderer on a PC, writing each of a map's cameras as a frame |
 | `pc/walk_hash.cpp` | the walk's check on a PC, for a device's to be held against |
-| `tools/map_limits.py` | the renderer's limits on faces, nodes and leaves, from a ROM's maps, for a machine with little RAM |
+| `pc/brush_rays.cpp` | a check that a map's brush entities are drawn in the right order, against rays |
+| `tools/map_limits.py` | the renderer's limits on faces, nodes, leaves and brush entities, from a ROM's maps, for a machine with little RAM |
 | `gba/gba.mk` | how a game becomes a GBA ROM |
 | `gba/platform_gba.cpp`, `sprites_gba.cpp`, `sound_gba.cpp` | the GBA's side of `platform.h`: its screen, keys and clock; the sprites, drawn into the frame; music and voices from the cartridge |
 | `gba/*.s`, `gba.ld`, `fixed16_gba.*`, `hull_walk.cpp` | its start-up, its memory, and what runs from its fast RAM |

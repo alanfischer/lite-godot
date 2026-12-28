@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "app.h"
+#include "brushes.h"
 #include "hud.h"
 #include "platform.h"
 #include "walk.h"
@@ -102,14 +103,13 @@ void draw_hud(renderer::pixel * fb) {
 	const int rows = app::caption(said, (last - top) / 12 + 1);
 	const int first_y = last - (rows - 1) * 12;
 	for (int i = 0; i < rows; i++)
-		hud::text(fb, (hud::columns - static_cast<int>(strlen(said[i])) * 4) / 2, first_y + 12 * i, said[i],
-		    hud::white, over);
+		hud::centred(fb, first_y + 12 * i, said[i], over);
 	if (banner_us && banner) {
 		// A third of the way down, or higher in a short view (the GBA's half rows), clear of the help;
 		// not over a caption.
 		const int y = renderer::view_rows() / 3 < help_y - 12 ? renderer::view_rows() / 3 : help_y - 12;
 		if (!rows || y + 12 <= first_y)
-			hud::text(fb, (hud::columns - static_cast<int>(strlen(banner)) * 4) / 2, y, banner, hud::white, over);
+			hud::centred(fb, y, banner, over);
 	}
 	if (help_us)
 		for (int i = 0; i < help_lines; i++)
@@ -149,12 +149,15 @@ void next_camera() {
 void tick(uint32_t k, uint32_t pressed) {
 	tick_held = k;
 	tick_pressed = pressed;
+	brushes::begin_tick();
 	aim_before = aim_now;
 	memcpy(flown_before, cam.pos, sizeof flown_before);
 	if (pressed & act_fly)
 		set_flying(!flying_now);
-	if (still_now && !flying_now)
-		tick_held = tick_pressed = k = pressed = 0;
+	if (still_now && !flying_now) {
+		tick_held = k = 0;
+		tick_pressed = pressed &= act_menu;
+	}
 	if ((pressed & act_attack) && !flying_now)
 		app::attack();
 	look(k, walk::tick_us);
@@ -359,7 +362,9 @@ bool frame() {
 	const sprites::item * const items = app::sprites(view.pos, a, shown);
 	sprites_ahead(items, shown);
 	uint32_t t0r = ticks();
+	brushes::draw_between(a, 1);
 	renderer::render(fb);
+	brushes::draw_between(a, -1);
 	info.render_us = ticks_to_us(ticks() - t0r);
 	frame_drawn();
 	draw_hud(fb);

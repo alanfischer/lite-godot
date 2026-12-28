@@ -4,12 +4,16 @@
 
 #if defined(__arm__)
 #define EWRAM_BSS __attribute__((section(".ewram_bss")))
+#define EWRAM_INLINE __attribute__((section(".ewram_bss.inline"))) // for an inline variable: a section of its own kind
 #define IWRAM_DATA __attribute__((section(".iwram_data")))
 #define IWRAM_CODE __attribute__((target("arm"), section(".iwram"), noinline)) // ARM, in Thumb files too
 #define COLD __attribute__((section(".rom_text"), noinline)) // run once a frame or less: ROM
+#define COLD_INLINE __attribute__((section(".rom_text.inline"), noinline)) // the same, for an inline function
 #else
 #define EWRAM_BSS
+#define EWRAM_INLINE
 #define IWRAM_DATA
 #define IWRAM_CODE __attribute__((noinline))
 #define COLD
+#define COLD_INLINE
 #endif

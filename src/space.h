@@ -29,6 +29,16 @@ inline int32_t way_z(int yaw) { return -cos1024(yaw); }
 // a times a Q14 number.
 inline int32_t mul(int32_t a, int32_t q14) { return static_cast<int32_t>((int64_t(a) * q14) >> 14); }
 
+// The way yaw faces, looking up by pitch, Q14.
+inline void way(int yaw, int pitch, int32_t out[3]) {
+	const int32_t flat = cos1024(pitch);
+	out[0] = mul(way_x(yaw), flat);
+	out[1] = sin1024(pitch);
+	out[2] = mul(way_z(yaw), flat);
+}
+// How much of whole has been gone in ms of all_ms; most ways along an axis are none, and dividing 64 bits is slow.
+inline int32_t part(int32_t whole, int32_t ms, int32_t all_ms) { return whole ? static_cast<int32_t>(int64_t(whole) * ms / all_ms) : 0; }
+
 // The square root of v, rounded down: v's top 32 bits' root, then the bits below it one by
 // one, each a 32 x 32 -> 64 multiply (a 64-bit root bit by bit took a game's creatures on the GBA a
 // fifth of their time).

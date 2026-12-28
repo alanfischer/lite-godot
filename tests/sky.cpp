@@ -10,7 +10,7 @@
 
 namespace {
 
-static_assert(map::sec_count == 19 && map::sec_nodes == 1 && map::sec_leaves == 2 && map::sec_sky == 18, "sky.py's SECTIONS");
+static_assert(map::sec_count == 20 && map::sec_nodes == 1 && map::sec_leaves == 2 && map::sec_sky == 18, "sky.py's SECTIONS");
 constexpr double turn = 2 * 3.14159265358979323846;
 int fails;
 

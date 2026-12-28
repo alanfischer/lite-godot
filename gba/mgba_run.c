@@ -8,7 +8,10 @@
 // stdin), and the sound, 48 kHz 16-bit stereo, into OUTDIR/sound.s16. `make demo` records the
 // demo ROM so (tools/demo.sh).
 //
-//   mgba_run ROM.gba OUTDIR [max_frames [record_command]]
+// --keys holds those of the pad down throughout (KEYINPUT's bits, 1 held): a check ROM can be told by them which part of
+// its check to run, for several to run at once.
+//
+//   mgba_run [--keys BITS] ROM.gba OUTDIR [max_frames [record_command]]
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,8 +63,15 @@ static void save(const char * dir, const char * name, const color_t * buf, unsig
 }
 
 int main(int argc, char ** argv) {
+	uint32_t keys = 0;
+	if (argc > 2 && strcmp(argv[1], "--keys") == 0) {
+		keys = (uint32_t)strtoul(argv[2], NULL, 0);
+		argv[2] = argv[0];
+		argv += 2;
+		argc -= 2;
+	}
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s ROM OUTDIR [max_frames]\n", argv[0]);
+		fprintf(stderr, "usage: %s [--keys BITS] ROM OUTDIR [max_frames]\n", argv[0]);
 		return 2;
 	}
 	const int max_frames = argc > 3 ? atoi(argv[3]) : 60000;
@@ -94,6 +104,7 @@ int main(int argc, char ** argv) {
 		return 1;
 	}
 	core->reset(core);
+	core->setKeys(core, keys);
 	enum { sound_rate = 48000 };
 	blip_t * left = core->getAudioChannel(core, 0), * right = core->getAudioChannel(core, 1);
 	if (sound) {

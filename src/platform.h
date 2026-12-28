@@ -71,6 +71,8 @@ enum action : uint32_t {
 	act_light = 1u << 22, // pressed: the maps' lightmaps on or off (with RENDER_LIGHT)
 	act_item_next = 1u << 23, // pressed: the next of what the player can hold, or the one before,
 	act_item_prev = 1u << 24, // where a game has a choice
+	act_menu = 1u << 25, // pressed: the game's menu, where it has one; app::tick has it even held still
+	act_use = 1u << 26, // pressed: work what the player looks at, where a game has something to
 };
 uint32_t actions();
 // The keys, for the key help shown at the start: up to four short lines, upper case (the HUD's

@@ -14,7 +14,7 @@ import sky  # noqa: E402
 from convert import MAGIC, VERSION  # noqa: E402
 
 DRIFT = 45.0  # degrees a minute, as sky.cpp has it
-SECTIONS, SEC_NODES, SEC_LEAVES, SEC_SKY = 19, 1, 2, 18  # map.h (sky.cpp checks)
+SECTIONS, SEC_NODES, SEC_LEAVES, SEC_SKY = 20, 1, 2, 18  # map.h (sky.cpp checks)
 
 # A skybox whose sides are each one colour, but for a white top left corner.
 SIDES = {"rt": (200, 0, 0), "lf": (0, 200, 0), "up": (0, 0, 200), "bk": (200, 200, 0), "ft": (0, 200, 200)}

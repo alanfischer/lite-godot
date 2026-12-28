@@ -1,5 +1,7 @@
 #include "hud.h"
 
+#include <string.h>
+
 #include "render.h"
 #include "sections.h"
 
@@ -139,6 +141,10 @@ int text(renderer::pixel * fb, int x, int y, const char * s, uint8_t colour, uin
 	return x;
 }
 
+void centred(renderer::pixel * fb, int y, const char * s, uint16_t * over) {
+	text(fb, (columns - static_cast<int>(strlen(s)) * 4) / 2, y, s, white, over);
+}
+
 char * utoa(uint32_t v, char * buf) {
 	char tmp[12];
 	int n = 0;
@@ -149,6 +155,19 @@ char * utoa(uint32_t v, char * buf) {
 	for (int i = 0; i < n; i++)
 		buf[i] = tmp[n - 1 - i];
 	buf[n] = 0;
+	return buf;
+}
+
+char * itoa(int32_t v, char * buf) {
+	buf[0] = '-';
+	utoa(v < 0 ? 0u - static_cast<uint32_t>(v) : static_cast<uint32_t>(v), buf + (v < 0));
+	return buf;
+}
+
+char * hex(uint64_t v, char * buf) {
+	for (int i = 0; i < 16; i++)
+		buf[i] = "0123456789abcdef"[v >> (60 - 4 * i) & 15];
+	buf[16] = 0;
 	return buf;
 }
 

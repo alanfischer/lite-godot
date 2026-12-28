@@ -13,6 +13,8 @@
 //   Select + up/down  look up / down          B              swing or fire what is held (flying: down)
 //   Select + L / R    change the view         Start          fly from here / walk from here
 //   Select + A        the map's next camera   Select + left/right  the item before / after
+//   Select + B        use what is looked at, in a game that has it
+//   Select + Start    the game's menu, if it has one
 //   In the credits, A or B goes on; on the black after them, any button starts the game again.
 #include <stdint.h>
 
@@ -116,7 +118,7 @@ constexpr int num_views = sizeof views / sizeof views[0];
 
 // Textures copied out of the cartridge, if they fit: EWRAM's 16-bit
 // bus with no wait states, against the cartridge's waits.
-uint8_t tex_ram[80 * 1024] EWRAM_BSS;
+uint8_t tex_ram[TEX_RAM + 4] EWRAM_BSS;
 
 } // namespace
 
@@ -186,6 +188,10 @@ uint32_t actions() {
 			a |= act_view_next;
 		if (k & key_a)
 			a |= act_next_camera;
+		if (k & key_b)
+			a |= act_use;
+		if (k & key_start)
+			a |= act_menu;
 		return a;
 	}
 	if (k & key_up)
@@ -220,7 +226,7 @@ uint32_t ticks() { return gba::cycles(); }
 uint32_t ticks_to_us(uint32_t t) { return static_cast<uint32_t>((static_cast<uint64_t>(t) * 15625) >> 18); }
 
 uint8_t * texture_ram(uint32_t & size) {
-	size = sizeof tex_ram;
+	size = TEX_RAM;
 	return tex_ram;
 }
 
