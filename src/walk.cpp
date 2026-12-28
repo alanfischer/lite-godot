@@ -2,6 +2,7 @@
 // (on the GBA in EWRAM: gba.ld); this file only holds the player between frames.
 #include "walk.h"
 
+#include "ladders.h"
 #include "walk_player.h"
 
 #if (defined(__sh__) || (defined(__arm__) && !defined(__linux__))) && !defined(WALK_HOP)
@@ -30,15 +31,28 @@ lite_world::level * level_ = nullptr;
 player_world * world_ = nullptr;
 uint32_t generation_ = 0;
 pmove::player player_, prev_;
+ladders::triggers ladders_;
+bool on_ladder_ = false;
+F ladder_normal_[3] {}; // of the one the player is on
 
 // pmove's world, fresh, with the player's body where p is.
 void reset_world(const pmove::player & p) {
 	world_ = new (world_mem_) player_world(walk_player::world_for(sim_, level_, p));
+	ladders_.add(*world_);
+	on_ladder_ = false;
 	generation_++;
 }
 
-void tick_with(const pmove::command & c) {
+void tick_with(pmove::command c) {
 	prev_ = player_;
+	const bool was_on = on_ladder_;
+	c.on_ladder = on_ladder_ = ladders_.on(*world_, player_, hulls_, ladder_normal_);
+	if (on_ladder_) {
+		pmove::detail::copy(c.ladder_normal, ladder_normal_);
+		if (!was_on) // it catches the player, however fast they come
+			for (F & v : player_.velocity)
+				v = F {};
+	}
 	walk_player::tick(player_, c, *world_);
 }
 
@@ -49,6 +63,7 @@ bool init(const uint8_t * map, const uint8_t * hulls) {
 		return false;
 	map_ = map;
 	ground_ = map::ground_of(map);
+	ladders_.find(map);
 	level_ = walk_player::make_level(level_mem_, map, ground_, hulls_);
 	walk_script::start_pose s = walk_script::start_of(map);
 	return place_eye(s.eye);
@@ -72,8 +87,8 @@ void start_pose(int32_t eye[3], int & yaw) {
 	yaw = s.yaw;
 }
 
-void tick(int yaw, int forward, int side, bool jump, bool sprint) {
-	tick_with(walk_script::make_command(yaw, forward, side, jump, sprint));
+void tick(int yaw, int pitch, int forward, int side, bool jump, bool sprint) {
+	tick_with(walk_script::make_command(yaw, forward, side, jump, sprint, pitch));
 }
 
 void eye_between(int32_t a, int32_t eye[3]) {
@@ -85,6 +100,12 @@ void origin(int32_t o[3]) {
 		o[i] = player_.origin[i].raw;
 }
 
+void push(const int32_t vel[3]) {
+	for (int i = 0; i < 3; ++i)
+		player_.velocity[i] += F::from_raw(vel[i]);
+}
+
+bool on_ladder() { return on_ladder_; }
 player_world * world() { return world_; }
 uint32_t generation() { return generation_; }
 

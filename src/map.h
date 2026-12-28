@@ -23,13 +23,13 @@ enum section_id {
 	sec_fog, // count 1 with fog, else 0
 	sec_fogmaps, // count: fog levels
 	sec_ground, // count 1 with ground (a terrain's heightfield), else 0
-	sec_entities, // count: the map's entities, then their keys and strings
+	sec_entities, // count: the map's entities, then their brushes, keys and strings
 	sec_lights, // count: faces, each a light_map (with convert.py --lightmaps), else 0
 	sec_count
 };
 
 constexpr uint32_t blob_magic = 0x31424157; // 'WAB1'
-constexpr uint32_t blob_version = 10;
+constexpr uint32_t blob_version = 12;
 constexpr int light_levels = 32;
 
 struct section {
@@ -108,21 +108,20 @@ struct fog {
 // z from corner[1] + r cell to one cell more: so its (c, r) to (c + 1, r + 1) diagonal, along
 // which hop splits a cell, is the one Godot's terrain mesh splits it along. The edge of the grid is
 // water, wider than any ray to the far plane. Over water a cell's height is the water's surface
-// (base: the lowest height); after the cells, size x size bytes of the floor, which has the seabed
-// there, for walking and swimming (floor()).
+// (base: the lowest height); the floor, which has the seabed there, for walking and swimming, is
+// hulls()'.
 struct ground {
 	int32_t corner[2]; // Q16 map units: x and z. Its columns run along -x, its rows along +z
 	int32_t cell; // Q16 map units a cell
 	int32_t inv_cell; // cells a map unit, Q24
 	int32_t base, step; // Q16 map units: the height of height 0, and of each step up
-	int32_t floor_base, floor_step; // the same, for the floor
+	int32_t floor_base, floor_step; // the same, for the floor the hulls' grids were grown from
 	uint16_t size;
 	uint8_t shift; // size = 1 << shift
 	uint8_t sky; // the sky's palette index
 	uint16_t cells[1]; // size * size of them
 
-	const uint8_t * floor() const { return reinterpret_cast<const uint8_t *>(cells + size * size); }
-	// After the floor: what the walk traces, a grid for each hull (ground_hulls).
+	// After the cells: what the walk traces, a grid for each hull (ground_hulls).
 	const struct ground_hull * hulls() const;
 };
 
@@ -149,7 +148,7 @@ struct ground_hull {
 };
 
 inline const ground_hull * ground::hulls() const {
-	const uintptr_t end = reinterpret_cast<uintptr_t>(floor() + size * size);
+	const uintptr_t end = reinterpret_cast<uintptr_t>(cells + size * size);
 	return reinterpret_cast<const ground_hull *>((end + 3) & ~uintptr_t(3));
 }
 
@@ -167,7 +166,11 @@ struct entity {
 	int16_t yaw; // the way it faces, 1024 to a turn: its "angles" or "angle"
 	int16_t model; // the BSP model that is its shape ("model" "*3"), 0 the world itself, -1 none
 	uint32_t keys, strings; // from here to its key_values, and to the strings all entities share
-	uint16_t num_keys, pad;
+	uint16_t num_keys;
+	uint16_t brush_at; // to its brush, in words from here; 0 without a model
+
+	// Where its piece of the map is; null without one.
+	const struct brush * shape() const;
 
 	// The value of key, or other if it has none. Vectors ("angles", "rendercolor") are as written: in
 	// the BSP's axes, in degrees.
@@ -199,6 +202,15 @@ struct entity {
 	};
 };
 
+// An entity's piece of the map, its BSP model.
+struct brush {
+	int16_t mins[3], maxs[3]; // whole map units, the entity's "origin" added
+	int16_t heads[2]; // the roots of its hulls 0 and 1 in the hull blob (hull_blob.h), before that is added
+};
+inline const brush * entity::shape() const {
+	return brush_at ? reinterpret_cast<const brush *>(reinterpret_cast<const uint8_t *>(this) + 4 * brush_at) : nullptr;
+}
+
 // A blob's entities, count of them, in the map's order (the world itself, "worldspawn", first).
 inline const entity * entities(const uint8_t * blob, int & count) {
 	const header * h = reinterpret_cast<const header *>(blob);
@@ -212,6 +224,7 @@ static_assert(sizeof(leaf) == 24, "");
 static_assert(sizeof(face) == 44, "");
 static_assert(sizeof(texture) == 12, "");
 static_assert(sizeof(camera) == 16, "");
+static_assert(sizeof(brush) == 16, "");
 static_assert(sizeof(entity) == 28, "");
 static_assert(sizeof(ground_hull) == 44, "");
 

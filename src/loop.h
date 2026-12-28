@@ -46,6 +46,12 @@ uint32_t ticks_run();
 // view, the camera and the like). Called before each tick, a screen's too.
 void drive(uint32_t (*keys)());
 
+// This tick's actions, for app::tick: held, and pressed since the last. (platform.h's.)
+uint32_t held();
+uint32_t pressed();
+
+// The frame's camera, between the last two ticks, for app::sprites.
+const renderer::camera & view();
 // The player: the camera as of the last tick, where it faces, finer, and whether it flies.
 const renderer::camera & camera();
 const flight::aim & aim();
@@ -55,6 +61,10 @@ void player(int32_t pos[3]);
 
 // View v of the platform's (platform.h).
 void set_view(int v);
+// The walking player stands as they are, whatever the keys: neither looking, moving nor attacking,
+// though what falls falls and what is pushed slides (a dead player's body). Till it is let go, or a
+// map begins.
+void hold_still(bool still);
 // The camera at eye (Q16 map units) facing yaw (1024 to a turn), level; walking, the player
 // stands there if it fits, else at the map's start.
 void place(const int32_t eye[3], int yaw);

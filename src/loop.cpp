@@ -27,6 +27,8 @@ int view_index = 0;
 bool fast_cpu = true; // the CPU's clock fast, where the machine has a choice (act_clock toggles)
 [[maybe_unused]] bool lit = true; // the maps' lightmaps, where they have them (act_light toggles)
 renderer::camera cam;
+renderer::camera view_now; // the frame's (view)
+uint32_t tick_held, tick_pressed; // this tick's actions (held, pressed)
 flight::aim aim_now; // finer than cam's yaw and pitch
 // cam and aim_now are the last tick's. The tick before's, to draw between them: the aim, and flying,
 // the camera's place (walking, walk.h keeps the player's).
@@ -51,6 +53,7 @@ struct frame_info {
 } info;
 uint32_t fps_frames, fps_us, shown_fps10 = 0; // fps averaged over half a second
 bool flying_now = false; // walking by default
+bool still_now = false; // the player stands as they are (hold_still)
 uint32_t tick_acc_us; // time not yet ticked
 
 using namespace platform;
@@ -144,17 +147,21 @@ void next_camera() {
 // One tick of the world, with keys k held and pressed: flying or walking, the player's attack,
 // look and move, then the game's things.
 void tick(uint32_t k, uint32_t pressed) {
+	tick_held = k;
+	tick_pressed = pressed;
 	aim_before = aim_now;
 	memcpy(flown_before, cam.pos, sizeof flown_before);
 	if (pressed & act_fly)
 		set_flying(!flying_now);
+	if (still_now && !flying_now)
+		tick_held = tick_pressed = k = pressed = 0;
 	if ((pressed & act_attack) && !flying_now)
 		app::attack();
 	look(k, walk::tick_us);
 	if (flying_now) {
 		fly(k, walk::tick_us);
 	} else {
-		walk::tick(cam.yaw, forward_of(k), side_of(k), (k & act_rise) != 0, !(k & act_walk));
+		walk::tick(cam.yaw, cam.pitch, forward_of(k), side_of(k), (k & act_rise) != 0, !(k & act_walk));
 		walk::eye_between(1 << 16, cam.pos);
 	}
 	app::tick();
@@ -184,6 +191,7 @@ void begin(const char * name, const int * cameras, int n) {
 	tour_len = n;
 	tour_pos = -1; // the next camera is then the first
 	flying_now = false;
+	still_now = false;
 	jump_to(0); // the player start
 	banner = name;
 	banner_us = 2000000;
@@ -214,6 +222,10 @@ uint32_t ticks_run() { return ticks_so_far; }
 
 void drive(uint32_t (*keys)()) { each_tick = keys; }
 
+uint32_t held() { return tick_held; }
+uint32_t pressed() { return tick_pressed; }
+
+const renderer::camera & view() { return view_now; }
 const renderer::camera & camera() { return cam; }
 const flight::aim & aim() { return aim_now; }
 bool flying() { return flying_now; }
@@ -234,6 +246,8 @@ void set_view(int v) {
 #endif
 	show_view(v);
 }
+
+void hold_still(bool still) { still_now = still; }
 
 void place(const int32_t eye[3], int yaw) {
 	memcpy(cam.pos, eye, sizeof cam.pos);
@@ -327,7 +341,8 @@ bool frame() {
 
 	// The camera between the last two ticks.
 	const int32_t a = walk_player::fraction_of(tick_acc_us, walk::tick_us);
-	renderer::camera view = cam;
+	renderer::camera & view = view_now;
+	view = cam;
 	const flight::aim between { aim_before.yaw8 + static_cast<int32_t>((int64_t(aim_now.yaw8) - aim_before.yaw8) * a >> 16),
 		                        aim_before.pitch8 + static_cast<int32_t>((int64_t(aim_now.pitch8) - aim_before.pitch8) * a >> 16) };
 	between.onto(view);

@@ -53,12 +53,20 @@ The axes are Godot's, x, y up and z, and so are the yaws (`rotation.y`: 0 faces 
 x, y, z become -x, z, y, as in goldsrc-godot, still in map units, 40 to the metre. hop's and pmove's
 headers default to a BSP's z up, so they are built with `HOPBSP_UP=1` and `PMOVE_UP=1` (`lite.mk`).
 
-The map is its fixed geometry: brush entities (doors, ladders, glass) are neither drawn nor walked on
-yet, though the game has their entities.
+The map is its fixed geometry: brush entities (doors, glass) are neither drawn nor walked on yet, though
+the game has their entities. The player climbs its `func_ladder`s, trigger bodies in the simulator as an
+`Area3D` is in Godot.
 
-What only a machine has isn't here either: its start-up, screen, keys and sound, and the GBA's ARM
-loops for spans and ground (`span_arm.s`, `ground_arm.s`), which its build needs beside
-`src/render.cpp` and `src/ground.cpp`. Wanderyn's `gba/` and `cg50/` have them.
+What only a machine has is kept from the rest: its start-up, screen, keys and sound. The GBA's is in
+`gba/`, for every game (below). The fx-CG50's is still Wanderyn's, in its `cg50/`.
+
+## On the GBA
+
+`gba/gba.mk` makes a ROM of a game: the engine, `gba/`'s side of `platform.h`, and the ARM loops for
+spans, ground and hulls. The game's own Makefile says where its folder and maps are, includes it, and
+assembles its data. `gba.mk`'s first lines say what it needs, and Wanderyn's `gba/Makefile` is an example.
+Beside the files above, the game gives **`game_gba.h`**: how it starts, a frame of it, and the key help.
+A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gba.h`.
 
 ## Files
 
@@ -78,6 +86,7 @@ loops for spans and ground (`span_arm.s`, `ground_arm.s`), which its build needs
 | `src/hud.cpp`, `hud.h` | the HUD font and the frame-rate text (`hud::tenths`) |
 | `src/flight.h` | turning, looking and flying |
 | `src/walk_player.h` | the player's world: level, tick, the eye between ticks; and which simulator (hop::lite with room for `WALK_BODIES`, 24, of the player's and the game's bodies, or full hop with `WALK_HOP`) |
+| `src/ladders.h` | the map's ladders as trigger bodies, whether the player is on one, and by which face |
 | `src/walk_script.h` | the player's start and input, and the walk's test script |
 | `src/lite_world.h`, `hull_blob.h`, `ground_trace.h` | the level as a `hop::lite` traceable: the map's hulls and its ground |
 | `src/sprites.cpp`, `sprites.h` | the sprite sheets; where a sprite or a spot (a shot, a burst) lands on the screen (`place`, `place_spot`); the scaling of a frame onto the screen (`raster`, through a platform's plotter); and drawing them in software at the screen's own resolution over the scaled-up frame, fogged and (with `RENDER_DEPTH`) hidden behind what is nearer |
@@ -96,6 +105,11 @@ loops for spans and ground (`span_arm.s`, `ground_arm.s`), which its build needs
 | `pc/main.cpp` | the renderer on a PC, writing each of a map's cameras as a frame |
 | `pc/walk_hash.cpp` | the walk's check on a PC, for a device's to be held against |
 | `tools/map_limits.py` | the renderer's limits on faces, nodes and leaves, from a ROM's maps, for a machine with little RAM |
+| `gba/gba.mk` | how a game becomes a GBA ROM |
+| `gba/platform_gba.cpp`, `sprites_gba.cpp`, `sound_gba.cpp` | the GBA's side of `platform.h`: its screen, keys and clock; the sprites, drawn into the frame; music and voices from the cartridge |
+| `gba/*.s`, `gba.ld`, `fixed16_gba.*`, `hull_walk.cpp` | its start-up, its memory, and what runs from its fast RAM |
+| `gba/mgba_run.c` | runs a ROM in mGBA with no screen, and saves the frames it asks for |
+| `gba/sound.py`, `gbaheader.py` | a recording as the GBA plays it; a ROM's header |
 | `lite.mk` | the flags every compile on the engine shares |
 | `tests/run.sh` | all of its tests |
 

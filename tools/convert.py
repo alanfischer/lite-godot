@@ -86,7 +86,7 @@ MAGIC = 0x31424157    # 'WAB1'
 # The blob's byte order: "<" for the GBA and the PC, ">" (--big-endian) for the fx-CG50's SH4, which
 # runs add-ins big-endian. The renderer reads the blob in place, so it must be in the CPU's order.
 OUT = "<"
-VERSION = 10
+VERSION = 12
 ENTITY = "3i2h2I2H"  # map.h: entity
 FOG_LEVELS = 16       # colormap blocks from a little fog to all fog
 FOG_BINS = 64         # steps of 1/z between the fog's far and near ends
@@ -440,8 +440,16 @@ def facing(e):
     return max(float(e.get("angle", 0)), 0.0)
 
 
-def pack_entities(ents):
-    """The entities section: map.h's entity for each, then their key_values, then the strings."""
+def pack_brush(model, origin):
+    """map.h's brush: a row of the models lump, for an entity at origin (turned)."""
+    a, b = turned(model[0:3]), turned(model[3:6])
+    bound = [max(-32768, min(32767, round(pick(p, q) + o))) for pick in (min, max) for p, q, o in zip(a, b, origin)]
+    return struct.pack(OUT + "8h", *bound, *model[9:11])
+
+
+def pack_entities(ents, models):
+    """The entities section: map.h's entity for each, then the brushes of those with a model, then their
+    key_values, then the strings. models: the BSP's models."""
     strings, at = bytearray(), {}
 
     def string(s):
@@ -454,21 +462,31 @@ def pack_entities(ents):
     for e in ents:
         for key in e:
             string(key)
-    size = struct.calcsize(ENTITY)
     pairs = [(string(key), string(value)) for e in ents for key, value in e.items()]
     if len(strings) > 0xFFFF:
         sys.exit(f"the map's entities have {len(strings)} bytes of different strings: 65535 at most")
-    keys_at = size * len(ents)
-    strings_at = keys_at + 4 * len(pairs)
-    out, first = b"", 0
+
+    rows, brushes = [], b""
+    size = struct.calcsize(ENTITY)
     for i, e in enumerate(ents):
+        origin = turned(map(float, e.get("origin", "0 0 0").split()))
         model = e.get("model", "")
         model = int(model[1:]) if model.startswith("*") else 0 if e.get("classname") == "worldspawn" else -1
-        out += struct.pack(OUT + ENTITY, *(q16(c) for c in turned(map(float, e.get("origin", "0 0 0").split()))),
-                           turned_yaw(round(facing(e) / 360 * ANGLES)), model,
-                           keys_at + 4 * first - size * i, strings_at - size * i, len(e), 0)
+        words = 0
+        if 0 <= model < len(models):
+            words = (size * (len(ents) - i) + len(brushes)) // 4
+            if words > 0xFFFF:
+                sys.exit("the map has too many entities")
+            brushes += pack_brush(models[model], origin)
+        rows.append((e, origin, model, words))
+    keys_at = size * len(ents) + len(brushes)
+    strings_at = keys_at + 4 * len(pairs)
+    out, first = b"", 0
+    for i, (e, origin, model, words) in enumerate(rows):
+        out += struct.pack(OUT + ENTITY, *(q16(c) for c in origin), turned_yaw(round(facing(e) / 360 * ANGLES)), model,
+                           keys_at + 4 * first - size * i, strings_at - size * i, len(e), words)
         first += len(e)
-    return out + b"".join(struct.pack(OUT + "HH", *p) for p in pairs) + bytes(strings)
+    return out + brushes + b"".join(struct.pack(OUT + "HH", *p) for p in pairs) + bytes(strings)
 
 
 def read_waypoints(path):
@@ -838,7 +856,7 @@ def main():
     sections["colormap"] = cmap.tobytes()
     sections["cameras"] = b"".join(
         struct.pack(OUT + "3ihh", *(q16(c) for c in turned((x, y, z))), turned_yaw(yaw), pitch) for x, y, z, yaw, pitch in cams)
-    sections["entities"] = pack_entities(ents)
+    sections["entities"] = pack_entities(ents, bsp.rows("models"))
     sections["fog"] = fog[0] if fog else b""
     sections["fogmaps"] = fog[1].tobytes() if fog else b""
     sections["lights"] = (b"".join(struct.pack(OUT + "IHH4i", off, w, h, u0, v0, su, sv)

@@ -26,16 +26,22 @@ bool place_eye(const int32_t eye[3]);
 // The map's player start, as an eye and a facing (1024 to a turn).
 void start_pose(int32_t eye[3], int & yaw);
 
-// One tick: forward and side are -1, 0 or 1, yaw 1024 to a turn.
-void tick(int yaw, int forward, int side, bool jump, bool sprint);
+// One tick: forward and side are -1, 0 or 1, yaw and pitch (up positive) 1024 to a turn. Touching one
+// of the map's ladders (ladders.h) the player climbs it.
+void tick(int yaw, int pitch, int forward, int side, bool jump, bool sprint);
 
 // The eye between the last two ticks, a (Q16) of the way from the one before to the last.
 void eye_between(int32_t a, int32_t eye[3]);
 
 // The player's origin, the centre of its box (Q16 map units).
 void origin(int32_t o[3]);
+// Adds vel (Q16 map units a second) to the player's velocity: a blast's push.
+void push(const int32_t vel[3]);
 
-// The player's world: the simulator, the level, and the player's body (self). Others share it
+// Whether the last tick had the player on a ladder.
+bool on_ladder();
+
+// The player's world: the simulator, the level, the ladders, and the player's body (self). Others share it
 // (a game's creatures add their own bodies), through a copy, each with its own
 // self. It is made anew whenever the player is placed (place_eye, init): generation counts the
 // times, so that whoever added bodies knows to add them again.

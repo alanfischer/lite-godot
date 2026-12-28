@@ -3,7 +3,7 @@
 // scaled with distance and faded into the map's fog. With RENDER_DEPTH (the fx-CG50's build) each
 // pixel is tested against the frame's depth, so walls, hills and the HUD's text hide it (draw(), at
 // the screen's resolution over the scaled-up frame). The GBA masks them by the renderer's walk
-// instead (as Wanderyn's does), with place() and raster(). A fire is a billboard, the same
+// instead (`gba/sprites_gba.cpp`), with place() and raster(). A fire is a billboard, the same
 // from every side, whose light is added to what is behind it.
 #pragma once
 #include <stdint.h>

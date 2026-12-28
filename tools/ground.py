@@ -121,10 +121,10 @@ def build(glb, ents, height_scale, lift, water_level):
 
 def pack(index, heights, x0, y0, spacing, sky_index, seabed, grow_tool=None):
     """The blob's ground section: map::ground, then GRID x GRID cells of colour | height << 8,
-    row after row, by map y ascending, then GRID x GRID bytes of the floor: the heights with the
-    seabed under the water, for walking and swimming (the cells hold the water's surface there).
-    Then, with grow_tool (tools/grow_ground.cpp, built), the floor as the walk traces it: a grid
-    for each hull's footprint, the floor grown by it (map::ground_hull)."""
+    row after row, by map y ascending. Then, with grow_tool (tools/grow_ground.cpp, built), the
+    floor as the walk traces it: a grid for each hull's footprint, the floor grown by it
+    (map::ground_hull). The floor is the heights with the seabed under the water, for walking and
+    swimming (the cells hold the water's surface there)."""
     size = heights.shape[0]
     lo = float(heights.min())
     step = max(1, math.ceil((float(heights.max()) - lo) / 255))
@@ -146,9 +146,9 @@ def pack(index, heights, x0, y0, spacing, sky_index, seabed, grow_tool=None):
     head = struct.pack("<2iiiiiiiHBB", q16(-cx), q16(cy), q16(spacing), round((1 << 24) / spacing),
                        q16(lo), q16(step), q16(floor_lo), q16(floor_step), GRID, GRID.bit_length() - 1,
                        sky_index)
-    section = head + cells.astype("<u2").tobytes() + floor.tobytes()
+    section = head + cells.astype("<u2").tobytes()
     if grow_tool:
-        section += grow(grow_tool, section)
+        section += grow(grow_tool, section + floor.tobytes())
     return section
 
 
@@ -170,22 +170,21 @@ def finish(section, trim=False, order="<"):
     size = head[8]
     n = size * size
     cells = np.frombuffer(section, "<u2", n, hs).reshape(size, size)
-    floor = np.frombuffer(section, np.uint8, n, hs + 2 * n).reshape(size, size)
-    end = hs + 3 * n
+    end = hs + 2 * n
     if trim:
         sea = cells[0, 0]
         keep = np.zeros((size, size), bool)
         keep[MARGIN:MARGIN + ISLAND, MARGIN:MARGIN + ISLAND] = True
-        if (cells[~keep] != sea).any() or floor[~keep].any():
-            raise SystemExit("ground: the margin is not all sea over the deepest water: it can't be trimmed")
-        cells, floor = cells[keep].reshape(ISLAND, ISLAND), floor[keep].reshape(ISLAND, ISLAND)
+        if (cells[~keep] != sea).any():
+            raise SystemExit("ground: the margin is not all sea: it can't be trimmed")
+        cells = cells[keep].reshape(ISLAND, ISLAND)
         if (np.concatenate([cells[0], cells[-1], cells[:, 0], cells[:, -1]]) != sea).any():
             raise SystemExit("ground: the island's own rim is not all sea: off the grid can't be the sea")
         head[0] -= MARGIN * head[2]
         head[1] += MARGIN * head[2]
         head[8] = ISLAND
         head[9] = ISLAND.bit_length() - 1
-    out = struct.pack(order + HEAD, *head) + cells.astype(order + "u2").tobytes() + floor.tobytes()
+    out = struct.pack(order + HEAD, *head) + cells.astype(order + "u2").tobytes()
     if len(section) == end:
         return out
     at = end + (-end % 4)  # the grids' records, from a 4-byte boundary (map::ground::hulls)
@@ -201,8 +200,8 @@ def finish(section, trim=False, order="<"):
 
 
 def grow(tool, section):
-    """The hulls' grids for a ground section, as tools/grow_ground.cpp bakes them: the same
-    hop_heightfield_hull.h the game traces with grows them."""
+    """The hulls' grids for a ground section's cells and its floor, as tools/grow_ground.cpp bakes
+    them: the same hop_heightfield_hull.h the game traces with grows them."""
     with tempfile.TemporaryDirectory() as d:
         src, out = os.path.join(d, "ground.bin"), os.path.join(d, "hulls.bin")
         with open(src, "wb") as f:

@@ -134,6 +134,21 @@ inline bool clear_line(walk_player::player_world & world, const int32_t a[3], co
 	}
 	return world.level->clear(fa, fb);
 }
+// The line from a toward b through the level alone, the bodies left out: whether it met it, and where
+// it got to into b.
+inline bool probe_level(walk_player::player_world & world, const int32_t a[3], int32_t b[3]) {
+	using pmove::F;
+	F fa[3], fb[3];
+	for (int i = 0; i < 3; i++) {
+		fa[i] = F::from_raw(a[i]);
+		fb[i] = F::from_raw(b[i]);
+	}
+	const pmove::trace_result tr = world.probe_level(fa, fb);
+	if (tr.hit)
+		for (int i = 0; i < 3; i++)
+			b[i] = tr.endpos[i].raw;
+	return tr.hit;
+}
 // The line from a toward b, stopped by the first thing it meets, the level or a body (world's own
 // left out): whether it met one, and where it got to into b.
 inline bool probe(walk_player::player_world & world, const int32_t a[3], int32_t b[3]) {
