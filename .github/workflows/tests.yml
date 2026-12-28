@@ -1,0 +1,49 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: Engine and gdsub
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GODOT_VERSION: "4.7"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: lite-godot
+      - uses: actions/checkout@v7
+        with:
+          repository: alanfischer/hop-godot
+          path: hop-godot
+      - uses: actions/checkout@v7
+        with:
+          repository: alanfischer/hop
+          path: hop
+      - uses: actions/checkout@v7
+        with:
+          repository: alanfischer/pmove-godot
+          path: pmove-godot
+
+      - name: Install Godot, numpy and Pillow
+        run: |
+          set -euo pipefail
+          name="Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          curl -fsSL -o godot.zip \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/$name.zip"
+          unzip -q godot.zip
+          mkdir -p "$HOME/.local/bin"
+          mv "$name" "$HOME/.local/bin/godot"
+          chmod +x "$HOME/.local/bin/godot"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$HOME/venv"
+          "$HOME/venv/bin/pip" install -q numpy pillow
+          echo "$HOME/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Run the tests
+        run: HOP="$PWD/hop" lite-godot/tests/run.sh

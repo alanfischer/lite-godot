@@ -1,0 +1,145 @@
+# lite-godot
+
+[![tests](https://github.com/alanfischer/lite-godot/actions/workflows/tests.yml/badge.svg)](https://github.com/alanfischer/lite-godot/actions/workflows/tests.yml)
+
+A small engine for running a Godot game's own gameplay code on machines that can't run Godot: a
+Game Boy Advance, a Casio fx-CG50 calculator.
+
+The game's rules stay in GDScript. Godot runs those scripts as they are, and
+[gdsub](#gdsub-gdscript-as-c) turns the same files into C++ for the small machines, where this engine
+gives them a world: GoldSrc maps drawn by a software renderer, [hop](https://github.com/alanfischer/hop)
+and [pmove](https://github.com/alanfischer/pmove-godot) to walk in them, sprites, shots and a HUD. All
+of it is integer arithmetic, so every build draws the same pixels and walks the same steps.
+
+[Wanderyn](https://github.com/alanfischer/wanderyn) is the first game on it, and shows how one is put
+together (`native/`, `gba/` and `cg50/` there).
+
+## Using it
+
+Add it to a Godot project as a submodule, with the two it walks with beside it:
+
+```sh
+git submodule add https://github.com/alanfischer/lite-godot.git extern/lite-godot
+git submodule add https://github.com/alanfischer/hop-godot.git extern/hop-godot
+git submodule add https://github.com/alanfischer/pmove-godot.git extern/pmove-godot
+git submodule update --init extern/lite-godot extern/pmove-godot
+git submodule update --init --recursive extern/hop-godot
+```
+
+Godot ignores the folder (`.gdignore`). A build compiles `src/*.cpp` with the game's own files as C++20,
+with these on its include path: `src/`, hop-godot's `src/` and `extern/hop/include/`, pmove-godot's
+`src/`, and the folder of a `tables.h` made by `tools/gen_tables.py`. A Makefile includes `lite.mk`
+and passes its `$(AXES)` to every compile. The game gives:
+
+- **`player_config.h`**, how its player moves: `player_config()`, a `pmove::config`.
+- **`app.h`'s functions**: a tick of the game's things, the player's attack, the frame's sprites, what is
+  being said, and a screen in place of the world.
+- **`platform.h`'s functions**, for each machine: the screen, the keys, the clock, where assets are.
+- **Its maps**, through `tools/convert.py` and `tools/convert_hulls.py`. `--things rules.json` says which of
+  a map's entities are the game's, and it reads them with `map::things`.
+- **Its sprites**, sheets rendered in Godot, through `tools/sprites.py`. `--anims` lists the animations
+  the game knows, in the order of its own numbers for them.
+
+It calls `loop.h`: load a map, begin it, run a frame, where the player is.
+
+These are plain functions, each defined once: no virtual calls, so the layers cost nothing on a
+16 MHz ARM. The engine needs no heap and no exceptions, and on the devices no library beyond
+`<stdint.h>`, `<string.h>` and `<type_traits>`.
+
+## What the game sees
+
+The axes are Godot's, x, y up and z, and so are the yaws (`rotation.y`: 0 faces -z), so a script's
+`v.y` or `Vector3.UP` means the same everywhere. The tools turn each BSP as they convert it: its
+x, y, z become -x, z, y, as in goldsrc-godot, still in map units, 40 to the metre. hop's and pmove's
+headers default to a BSP's z up, so they are built with `HOPBSP_UP=1` and `PMOVE_UP=1` (`lite.mk`).
+
+The map is its fixed geometry: brush entities (doors, ladders, glass) are neither drawn nor walked on
+yet.
+
+What only a machine has isn't here either: its start-up, screen, keys and sound, and the GBA's ARM
+loops for spans and ground (`span_arm.s`, `ground_arm.s`), which its build needs beside
+`src/render.cpp` and `src/ground.cpp`. Wanderyn's `gba/` and `cg50/` have them.
+
+## Files
+
+| Path | What |
+|---|---|
+| `src/loop.cpp`, `loop.h` | the frame loop: actions, the 20 Hz world tick, walking and flying, views and cameras, drawing between ticks, the HUD; loading a map and its sprite sheets |
+| `src/app.h` | what the loop needs of a game (above) |
+| `src/space.h`, `floor.h`, `angle.h` | integer distances, directions, turning, dice; the floor under a place |
+| `src/mover.h` | a creature's body in the player's world, moved by pmove; lines of sight |
+| `src/shots.h` | what is thrown or fired: its flight, what it meets, its burst |
+| `src/vec.h` | what a script's `Vector3` is in its C++ |
+| `src/draw_list.h`, `caption.h` | a frame's sprites, sorted; a spoken line, wrapped and paged |
+| `src/platform.h` | what the game needs of a machine (above) |
+| `src/walk.cpp`, `walk.h` | the player between frames, and the walk's check (`walk::script_hash`, WALK_HASH) |
+| `src/render.cpp`, `render.h`, `map.h` | the renderer and the map blob's layout |
+| `src/ground.cpp`, `ground.h` | a terrain's columns (C loops; a GBA build brings its own ARM one), and for the GBA's sprites the ground's top in each column nearer than a depth (`watch`) |
+| `src/hud.cpp`, `hud.h` | the HUD font and the frame-rate text (`hud::tenths`) |
+| `src/flight.h` | turning, looking and flying |
+| `src/walk_player.h` | the player's world: level, tick, the eye between ticks; and which simulator (hop::lite with room for `WALK_BODIES`, 24, of the player's and the game's bodies, or full hop with `WALK_HOP`) |
+| `src/walk_script.h` | the player's start and input, and the walk's test script |
+| `src/lite_world.h`, `hull_blob.h`, `ground_trace.h` | the level as a `hop::lite` traceable: the map's hulls and its ground |
+| `src/sprites.cpp`, `sprites.h` | the sprite sheets; where a sprite or a spot (a shot, a burst) lands on the screen (`place`, `place_spot`); the scaling of a frame onto the screen (`raster`, through a platform's plotter); and drawing them in software at the screen's own resolution over the scaled-up frame, fogged and (with `RENDER_DEPTH`) hidden behind what is nearer |
+| `src/resources.h` | the resource pack: assets kept beside a build rather than in it (a file beside the calculator's add-in): sprite sheets and pictures |
+| `tools/gdsub.py` | a subset of GDScript to C++ (below) |
+| `src/host_file.h` | reading a file on the PC |
+| `tools/convert.py`, `ground.py` | BSP + WAD (and a terrain mesh) to the map blob, with its things, `--big-endian` and `--lightmaps` for the calculator |
+| `tools/sprites.py` | sprite sheets to sprite data, 15 colours a sheet: `--big-endian` for the calculator |
+| `tools/image.py` | a picture to 16 colours for the resource pack, `--big-endian` for the calculator |
+| `tools/resources.py` | blobs into a resource pack, `--big-endian` for the calculator |
+| `tools/convert_hulls.py` | BSP to the collision hull blob, `--big-endian` for the calculator |
+| `tools/axes.py` | the turn from a BSP's axes to Godot's |
+| `tools/grow_ground.cpp` | bakes the floor each hull walks on into the blob |
+| `tools/gen_tables.py` | sine and reciprocal tables (`tables.h`) |
+| `tools/contact_sheet.py` | tiles frames into one PNG |
+| `pc/main.cpp` | the renderer on a PC, writing each of a map's cameras as a frame |
+| `pc/walk_hash.cpp` | the walk's check on a PC, for a device's to be held against |
+| `tools/map_limits.py` | the renderer's limits on faces, nodes and leaves, from a ROM's maps, for a machine with little RAM |
+| `lite.mk` | the flags every compile on the engine shares |
+| `tests/run.sh` | all of its tests |
+
+## gdsub: GDScript as C++
+
+Game logic is what a game wants to change often and try at once in Godot. So it is written once, in
+GDScript, and `tools/gdsub.py` turns it into C++:
+
+```sh
+python3 extern/lite-godot/tools/gdsub.py scripts/story/story.gd native/story_gen.h --namespace story
+```
+
+Godot runs `story.gd` as it is: no extension to build, and an edit shows at the next run. The script
+keeps to a subset of GDScript that C++ can say the same way: enums, constants, typed variables and
+functions, `if`, `match`, `while`, `for` over a `range()`, arithmetic on ints and floats, and `Vector3`s,
+whose `x`, `y` and `z` can be read but not written. `gdsub.py`'s own docstring lists it. Anything else
+(arrays, strings, signals, `await`, nodes) is refused with the file and line, so a script can't
+quietly step outside it. The subset grows as a script needs it.
+
+A script extends a host by path (`extends "story_host.gd"`). The host is what the script can see and
+do, and the only part written twice: once in GDScript for Godot, and once in C++, where the script
+becomes a class template over it (`Story<host>`) and calls the host's functions by the same names. A
+host keeps to what only the game can know or do, so that the logic, and with it most of what could
+differ, stays in the one script.
+
+The host also chooses what the script's floats are: single precision, or whole thousandths, so that
+the script runs in integers on the devices. A real times a real is refused for now, because a host's
+real may be a plain integer; a fixed-point real type would allow it.
+
+For a game object, `--forward` writes the C++ host too: each function hands on to one of the same
+name on the object's body. The object's rules are then a brain in GDScript, and its body is a node in
+Godot and a struct on the devices. Wanderyn's darklings, golem, pickups, weapons and crossbow bolts
+are made that way.
+
+Two copies of a host can still drift apart, so play the same scenarios through both and compare:
+Wanderyn's `native/tests/` does it with hand-written and random ones. `--check` fails when a generated
+header is out of date.
+
+## Tests
+
+```sh
+GODOT=/path/to/godot tests/run.sh
+```
+
+They need a C++20 compiler, python3 with numpy and Pillow, and hop-godot and pmove-godot beside this
+checkout (or `HOP_GODOT`, `HOP` and `PMOVE_GODOT` set). With Godot, gdsub's sample is compared with the
+GDScript it came from.
