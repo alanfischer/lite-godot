@@ -4,7 +4,8 @@
 #   - gdsub.py: gdsub/sample.gd, every construct of its subset, prints the same in C++ as in Godot
 #     (GODOT=path, or godot on the path; without one, it only has to compile and run), and
 #     gdsub/errors.py, scripts outside the subset, are each refused;
-#   - convert.py's --things rules (things.py; needs numpy and Pillow, as the converter does);
+#   - a map's entities, packed by convert.py (entities.py; needs numpy and Pillow, as the converter
+#     does), read back by a game (entities.cpp);
 #   - the engine and the PC tools compile with nothing of a game's but a player_config.h. They walk
 #     with hop-godot and pmove-godot: beside this checkout, as in a game's extern/, or where
 #     HOP_GODOT, HOP (hop itself, by default the one in hop-godot) and PMOVE_GODOT say.
@@ -51,7 +52,9 @@ for job in "${jobs[@]}"; do
 done
 if [ "$alone" = 1 ]; then echo "engine: compiles without a game"; else fail "the engine doesn't compile without a game"; fi
 
-python3 "$here/things.py" || fail "things.py"
+python3 "$here/entities.py" "$out/entities.bin"
+"$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -pedantic -I"$root/src" "$here/entities.cpp" -o "$out/entities"
+"$out/entities" "$out/entities.bin" || fail "entities.cpp"
 python3 "$here/gdsub/errors.py" || fail "gdsub/errors.py"
 python3 "$root/tools/gdsub.py" "$here/gdsub/sample.gd" "$out/sample_gen.h" --namespace sample
 "$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -pedantic -I"$out" "$here/gdsub/sample.cpp" -o "$out/sample"

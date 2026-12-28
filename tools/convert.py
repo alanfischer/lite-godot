@@ -45,26 +45,20 @@ What goes in, and how it changes on the way:
              the game's baked bot waypoints (places a player can reach: an open map's random
              floors are mostly mountain tops). Each has a random yaw. Seeded, so the same map
              always gives the same samples.
-  things     with --things: the entities a game puts something on the map for, by its own rules, a
-             JSON list. An entity takes the first rule with a pattern in "classes" that its
-             classname matches (* and ? as in a file's name), and becomes a thing: its kind (the
-             classname's last word, capitalised: "Soldier", "Torch"), its name (the first of the keys
-             in "name" that it has, ["targetname"] if not given, else "name_default" or ""), both
-             up to 11 characters, its body, a number (the same way: "body", ["body"] if not
-             given, and "body_default" or 0), its yaw (1024 to a turn) and its origin, Q16 map
-             units. The engine keeps them for the game to read (map::things).
+  entities   all of the map's, each with all its keys, for the game to read (map::entities): where it
+             stands (its origin, Q16 map units), its yaw (1024 to a turn) and its BSP model worked
+             out, and the keys as they are written. Maps repeat themselves (a TFC map's goals and
+             doors each have some 40 keys, nearly all "0"), so each string is kept once.
 
 The layout is described by `HEADER` below and mirrored by src/map.h. Every array starts on a
 4-byte boundary. Little-endian throughout, as the ARM7 is.
 """
 
 import argparse
-import json
 import math
 import random
 import struct
 import sys
-from fnmatch import fnmatchcase
 
 import numpy as np
 from PIL import Image
@@ -92,7 +86,8 @@ MAGIC = 0x31424157    # 'WAB1'
 # The blob's byte order: "<" for the GBA and the PC, ">" (--big-endian) for the fx-CG50's SH4, which
 # runs add-ins big-endian. The renderer reads the blob in place, so it must be in the CPU's order.
 OUT = "<"
-VERSION = 9
+VERSION = 10
+ENTITY = "3i2h2I2H"  # map.h: entity
 FOG_LEVELS = 16       # colormap blocks from a little fog to all fog
 FOG_BINS = 64         # steps of 1/z between the fog's far and near ends
 FOG_BIN_BITS = 12     # the renderer's fog value is bin * 2^12
@@ -437,23 +432,43 @@ def point_leaf(nodes, planes, p):
     return -1 - n
 
 
-def read_things(path, ents):
-    """The entities that the rules in path (--things; none without) make things of, in the map's
-    order: each with its kind, name and body."""
-    if not path:
-        return []
-    with open(path) as f:
-        rules = json.load(f)
-    out = []
+def facing(e):
+    """The way an entity faces, in degrees: the yaw of its "angles", or its "angle", whose -1 and -2
+    are up and down."""
+    if "angles" in e:
+        return float(e["angles"].split()[1])
+    return max(float(e.get("angle", 0)), 0.0)
+
+
+def pack_entities(ents):
+    """The entities section: map.h's entity for each, then their key_values, then the strings."""
+    strings, at = bytearray(), {}
+
+    def string(s):
+        if s not in at:
+            at[s] = len(strings)
+            strings.extend(s.encode("latin1") + b"\0")
+        return at[s]
+
+    # The keys first: they are what a lookup reads.
     for e in ents:
-        cls = e.get("classname", "")
-        rule = next((r for r in rules if any(fnmatchcase(cls, p) for p in r["classes"])), None)
-        if rule is None or "origin" not in e:
-            continue
-        name = next((e[k] for k in rule.get("name", ["targetname"]) if k in e), rule.get("name_default", ""))
-        body = next((e[k] for k in rule.get("body", ["body"]) if k in e), rule.get("body_default", 0))
-        out.append((e, cls.rsplit("_", 1)[-1].capitalize(), name, int(body)))
-    return out
+        for key in e:
+            string(key)
+    size = struct.calcsize(ENTITY)
+    pairs = [(string(key), string(value)) for e in ents for key, value in e.items()]
+    if len(strings) > 0xFFFF:
+        sys.exit(f"the map's entities have {len(strings)} bytes of different strings: 65535 at most")
+    keys_at = size * len(ents)
+    strings_at = keys_at + 4 * len(pairs)
+    out, first = b"", 0
+    for i, e in enumerate(ents):
+        model = e.get("model", "")
+        model = int(model[1:]) if model.startswith("*") else 0 if e.get("classname") == "worldspawn" else -1
+        out += struct.pack(OUT + ENTITY, *(q16(c) for c in turned(map(float, e.get("origin", "0 0 0").split()))),
+                           turned_yaw(round(facing(e) / 360 * ANGLES)), model,
+                           keys_at + 4 * first - size * i, strings_at - size * i, len(e), 0)
+        first += len(e)
+    return out + b"".join(struct.pack(OUT + "HH", *p) for p in pairs) + bytes(strings)
 
 
 def read_waypoints(path):
@@ -482,8 +497,7 @@ def sample_cameras(bsp, nodes, planes, leafs, ents, rng, waypoints=None):
         e = next((e for e in ents if e.get("classname") == cls), None)
         if e:
             x, y, z = map(float, e["origin"].split())
-            yaw = float(e.get("angles", "0 0 0").split()[1])
-            cams.append((x, y, z + 28, int(yaw / 360 * ANGLES) % ANGLES, 0))
+            cams.append((x, y, z + 28, int(facing(e) / 360 * ANGLES) % ANGLES, 0))
             break
     if waypoints:
         for x, y, z in rng.sample(waypoints, len(waypoints)):
@@ -538,7 +552,6 @@ def main():
     ap.add_argument("--palette-png", help="also write the palette and textures as a PNG sheet")
     ap.add_argument("--sky", help="the folder of skybox images, <skyname><side>.tga")
     ap.add_argument("--waypoints", help="the game's baked waypoints, to place the cameras")
-    ap.add_argument("--things", metavar="JSON", help="which entities are the game's things (above)")
     ap.add_argument("--fog", nargs=2, type=float, metavar=("START", "END"),
                     help="fog from START map units ahead to all fog at END, the far plane")
     ap.add_argument("--sky-rgb", nargs=3, type=int, metavar=("R", "G", "B"),
@@ -825,12 +838,7 @@ def main():
     sections["colormap"] = cmap.tobytes()
     sections["cameras"] = b"".join(
         struct.pack(OUT + "3ihh", *(q16(c) for c in turned((x, y, z))), turned_yaw(yaw), pitch) for x, y, z, yaw, pitch in cams)
-    things = read_things(args.things, ents)
-    sections["things"] = b"".join(
-        struct.pack(OUT + "12s12shh3i", kind.encode("latin1")[:11], name.encode("latin1")[:11], body,
-                    turned_yaw(round(float(e.get("angles", "0 0 0").split()[1]) / 360 * ANGLES)),
-                    *(q16(c) for c in turned(map(float, e["origin"].split()))))
-        for e, kind, name, body in things)
+    sections["entities"] = pack_entities(ents)
     sections["fog"] = fog[0] if fog else b""
     sections["fogmaps"] = fog[1].tobytes() if fog else b""
     sections["lights"] = (b"".join(struct.pack(OUT + "IHH4i", off, w, h, u0, v0, su, sv)
@@ -853,7 +861,7 @@ def main():
               "vis": visrow, "palette": 256, "colormap": LIGHT_LEVELS, "cameras": len(cams),
               "fog": 1 if fog else 0, "fogmaps": FOG_LEVELS if fog else 0,
               "ground": 1 if ground else 0,
-              "things": len(things), "lights": len(light_rows)}
+              "entities": len(ents), "lights": len(light_rows)}
     order = list(counts)
     header_size = 8 + 8 * len(order)
     body, offsets = b"", {}

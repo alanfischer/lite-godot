@@ -10,7 +10,7 @@ rounded up to 32 (the renderer keeps a bit for each node and leaf too).
 import argparse
 import struct
 
-MAGIC, VERSION = 0x31424157, 9  # map.h: blob_magic, blob_version
+MAGIC, VERSION = 0x31424157, 10  # map.h: blob_magic, blob_version
 NODES, LEAVES, FACES, TEXTURES = 1, 2, 4, 7  # map.h: sec_nodes, sec_leaves, sec_faces, sec_textures
 
 ap = argparse.ArgumentParser()
