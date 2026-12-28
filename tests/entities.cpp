@@ -4,7 +4,7 @@
 #include "host_file.h"
 #include "map.h"
 
-static_assert(map::sec_count == 18 && map::sec_entities == 16, "entities.py's SECTIONS and SEC_ENTITIES");
+static_assert(map::sec_count == 19 && map::sec_entities == 16, "entities.py's SECTIONS and SEC_ENTITIES");
 
 static int fails = 0;
 #define CHECK(x) \

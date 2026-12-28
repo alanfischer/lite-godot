@@ -6,6 +6,7 @@
 #     gdsub/errors.py, scripts outside the subset, are each refused;
 #   - a map's entities, packed by convert.py (entities.py; needs numpy and Pillow, as the converter
 #     does), read back by a game (entities.cpp);
+#   - a panorama of the sky, made by the converter (sky.py), and which of it each pixel shows (sky.cpp);
 #   - the engine and the PC tools compile with nothing of a game's but a player_config.h. They walk
 #     with hop-godot and pmove-godot: beside this checkout, as in a game's extern/, or where
 #     HOP_GODOT, HOP (hop itself, by default the one in hop-godot) and PMOVE_GODOT say.
@@ -55,6 +56,13 @@ if [ "$alone" = 1 ]; then echo "engine: compiles without a game"; else fail "the
 python3 "$here/entities.py" "$out/entities.bin"
 "$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -pedantic -I"$root/src" "$here/entities.cpp" -o "$out/entities"
 "$out/entities" "$out/entities.bin" || fail "entities.cpp"
+python3 "$here/sky.py" "$out/sky.bin" || fail "sky.py"
+for as in "" "-DRENDER_DEPTH -DRENDER_WIDE -DRENDER_LIGHT -DGROUND_SMOOTH"; do
+    # shellcheck disable=SC2086
+    "$cxx" -std=c++20 -O1 -Wall -Wextra -Wno-unused-parameter $as -I"$root/src" -I"$out" "$here/sky.cpp" "$root/src/render.cpp" "$root/src/ground.cpp" \
+        -o "$out/sky"
+    "$out/sky" "$out/sky.bin" || fail "sky.cpp $as"
+done
 python3 "$here/gdsub/errors.py" || fail "gdsub/errors.py"
 python3 "$root/tools/gdsub.py" "$here/gdsub/sample.gd" "$out/sample_gen.h" --namespace sample
 "$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -pedantic -I"$out" "$here/gdsub/sample.cpp" -o "$out/sample"

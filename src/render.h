@@ -88,6 +88,8 @@ void set_view(int rows, int focal, int columns = 120);
 void set_view(int rows, int focal);
 #endif
 int view_rows();
+// How long the world has run, in its ticks, for a panorama that drifts (map::sky): the next aim's.
+void set_sky_time(uint32_t ticks);
 // fb: width x rows pixels, row after row; on the GBA, in mode 4's VRAM (put).
 void render(const camera & cam, pixel * fb);
 // The same in two steps, for what wants the frame's view (to_view) before it is drawn: aim, then
@@ -147,6 +149,10 @@ int fog_of(int32_t z);
 uint16_t fog_colour();
 int32_t far_plane();
 constexpr int32_t near_plane = 4 << 16; // Q16 view z
+
+// For the ground's pass: a view row's sky, and which of it each view column shows.
+const uint8_t * sky_row(int y);
+const uint8_t * sky_columns();
 
 const uint16_t * palette(); // 256 BGR555 colours
 int num_cameras();

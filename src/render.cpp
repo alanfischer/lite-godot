@@ -123,12 +123,24 @@ int cb = 80; // rows below the centre row: vh - cy (not vh / 2 when the horizon 
 // The colormap's rows, by light. The GBA's IWRAM holds the ones most faces are lit by (init), and the
 // few other faces read theirs from the cartridge; elsewhere all of them are together.
 #if defined(__arm__) && !defined(RENDER_LIGHT)
-constexpr int fast_rows = 12;
+constexpr int fast_rows = 10;
 #else
 constexpr int fast_rows = map::light_levels;
 #endif
 uint8_t colormap[fast_rows * 256] IWRAM_DATA;
 const uint8_t * light_row[map::light_levels] EWRAM_BSS;
+
+// The sky. With a panorama (map::sky), each view row shows one row of it (sky_v), and each view column a
+// column of it (sky_col) that many past the view's left edge (sky_u): a lookup a pixel. That is exact
+// down the middle of the view, and along the horizon in a level view, as it always is on a map with
+// ground. Elsewhere it is near: off to the sides, the sky higher up sits a little low.
+const map::sky * panorama EWRAM_BSS; // null: the sky is one colour
+uint8_t sky_col[max_width];
+uint8_t sky_v[max_rows] EWRAM_BSS;
+int sky_u EWRAM_BSS;
+uint32_t sky_time EWRAM_BSS;
+int sky_v_cy EWRAM_BSS, sky_v_sp EWRAM_BSS; // the horizon and the pitch sky_v is for
+uint8_t flat_sky[map::sky_columns / 4] EWRAM_BSS; // without a panorama, every row's
 
 // Fog (map::fog), if the map has it: a far plane at its end, where it is all fog, and from its
 // start, colormaps seen through more and more fog (in ROM). Without fog, far_z and fog_start_z
@@ -287,6 +299,7 @@ inline int32_t dot_q14(const int32_t * a, const int32_t * b, int shift) {
 // How a face draws: perspective spans, or affine (texture coordinates linear in screen space);
 // either with one colormap, or with mode_fog, as many as the fog's levels along each span.
 constexpr uint8_t mode_persp = 0, mode_affine = 1, mode_fog = 2;
+constexpr uint8_t mode_sky = 4; // or as the panorama is where it stands
 
 struct active_face {
 	const map::face * f;
@@ -992,9 +1005,31 @@ NOINLINE void draw_span_affine(const active_face & F, int y, int x0, int x1) {
 	PIXELS(x1 - x0);
 }
 
+inline const uint8_t * panorama_row(int y) { return panorama->texels + sky_v[y] * map::sky_stride + sky_u; }
+
+// [s, e) of row y in the panorama.
+NOINLINE void draw_sky(int y, int s, int e) {
+	const uint8_t * const row = panorama_row(y);
+	const uint8_t * at = sky_col + s, * const end = sky_col + e;
+	pixel * p = fb + y * width + s;
+	for (; end - at >= 4; at += 4, p += 4) {
+		put(p[0], row[at[0]]);
+		put(p[1], row[at[1]]);
+		put(p[2], row[at[2]]);
+		put(p[3], row[at[3]]);
+	}
+	for (; at < end; p++)
+		put(*p, row[*at++]);
+}
+
 // Draw [s, e) of row y, all of it open.
 NOINLINE void draw_run(active_face & F, int y, int s, int e) {
 	TICK(prof_cover);
+	if (F.mode == mode_sky) { // nothing to set up, and no depth: nothing is farther
+		draw_sky(y, s, e);
+		TICK(prof_span);
+		return;
+	}
 	if (!F.ready) {
 #ifndef RENDER_DEPTH
 		if (F.flat)
@@ -1360,12 +1395,14 @@ NOINLINE void draw_face(int fi) { // not inlined: walk recurses
 	// Affine error estimate, in pixels: about a quarter of the depth ratio's excess over 1,
 	// times the face's size on screen.
 	int32_t extent = (xmax - xmin) > (ymax - ymin) ? (xmax - xmin) : (ymax - ymin); // Q16
-	// A sky face is one flat colour (map::face_sky), so affine is exact however deep it is.
+	// A sky face (map::face_sky) is the panorama's, or one flat colour: then affine is exact however deep it is.
 	const bool sky = f.flags & map::face_sky;
 	F.mode =
 	    sky || static_cast<int64_t>(zmax - zmin) * (extent >> 8) <= static_cast<int64_t>(zmin) * (4 * affine_err << 8)
 	        ? mode_affine
 	        : mode_persp;
+	if (sky && panorama)
+		F.mode = mode_sky;
 	// Fog, but not on the sky: it is the fog's colour already. A face whose fog varies across it
 	// takes it a few pixels at a time (draw_span_fog).
 	F.level = 0;
@@ -1633,6 +1670,18 @@ NOINLINE void fill_gaps(int y0, int y1, int index) {
 #endif
 }
 
+// Paint the sky where nothing covered it in rows y0 to y1, on a map with ground: the panorama's rows of
+// one colour, those by the horizon, as fill_gaps does.
+COLD void paint_sky(int y0, int y1) {
+	for (; panorama && y0 < y1 && sky_v[y0] >= panorama->plain; y0++) {
+		const scanline & L = lines[y0];
+		if (L.n != line_full)
+			for (int i = 0; i < L.n; i++)
+				draw_sky(y0, L.s[i], L.e[i]);
+	}
+	fill_gaps(y0, y1, ground::sky_index());
+}
+
 // The faces in node n's subtree, counting a face once for each leaf that marks it: what an
 // occlusion test there could save. Marks occ_worth.
 COLD int count_faces(int n) {
@@ -1716,6 +1765,7 @@ COLD bool init(const uint8_t * blob, uint8_t * tex_ram, uint32_t tex_ram_size) {
 	memset(occ_worth, 0, sizeof(occ_worth));
 	count_faces(0);
 	keep_light_rows(section<uint8_t>(blob, map::sec_colormap));
+	panorama = hdr->sec[map::sec_sky].count ? section<map::sky>(blob, map::sec_sky) : nullptr;
 	far_z = fog_start_z = INT32_MAX;
 	fog_index = 0;
 	if (hdr->sec[map::sec_fog].count) {
@@ -1736,6 +1786,7 @@ COLD bool init(const uint8_t * blob, uint8_t * tex_ram, uint32_t tex_ram_size) {
 	}
 	if (!ground::init(hdr, blob))
 		return false;
+	memset(flat_sky, ground::sky_index(), sizeof flat_sky);
 	memcpy(recip_tab, recip_rom, sizeof(recip_tab));
 	for (int i = 1; i < seg_len; i++)
 		inv_len[i] = (65536 + i / 2) / i;
@@ -1756,9 +1807,22 @@ COLD void set_view(int rows, int focal) {
 	cb = rows - cy;
 	ky = 240 / focal;
 	ground::set_view(rows, focal);
+	// Column x looks atan((x + 1/2) / (width / 2) - 1) aside: the panorama's column c that way, from the
+	// view's left edge, is the last whose own left edge isn't past it.
+	constexpr int step = 1024 / map::sky_columns, eighth = map::sky_columns / 8;
+	for (int x = 0, c = 0; x < width; x++) {
+		const int32_t aside = 2 * x + 1 - width; // over width
+		while (c < 2 * eighth - 1 && sinq((c + 1 - eighth) * step) * width <= aside * cosq((c + 1 - eighth) * step))
+			c++;
+		sky_col[x] = static_cast<uint8_t>(c);
+	}
+	sky_v_cy = INT32_MIN;
 }
 
 COLD int view_rows() { return vh; }
+COLD void set_sky_time(uint32_t ticks) { sky_time = ticks; }
+COLD const uint8_t * sky_row(int y) { return panorama ? panorama_row(y) : flat_sky; }
+COLD const uint8_t * sky_columns() { return sky_col; }
 COLD int point_leaf(const int32_t pos[3]) { return leaf_at(pos); }
 COLD void watch_leaf(int l, bool on) {
 	if (l > 0 && l < max_leaves) {
@@ -1820,6 +1884,30 @@ COLD camera get_camera(int i) {
 	return camera { { c.pos[0], c.pos[1], c.pos[2] }, c.yaw, c.pitch };
 }
 
+// sky_v and sky_u, for a view that faces yaw, its pitch's sine and cosine sp and cp.
+COLD static void aim_sky(int yaw, int32_t sp, int32_t cp) {
+	const int turned = static_cast<int>((sky_time * static_cast<uint32_t>(panorama->drift)) >> 16);
+	sky_u = (turned - (yaw * map::sky_columns >> 10) - map::sky_columns / 8) & (map::sky_columns - 1);
+	if (cy == sky_v_cy && sp == sky_v_sp) // as most frames
+		return;
+	sky_v_cy = cy;
+	sky_v_sp = sp;
+	for (int y = 0; y < vh; y++) {
+		// The way the row's middle faces, up and ahead, Q12 and 2 fy long.
+		const int32_t over = 2 * (cy - y) - 1;
+		const int32_t up = (2 * fy * sp + over * cp) >> 2, ahead = (2 * fy * cp - over * sp) >> 2;
+		// Past overhead, down the other side.
+		const int32_t whole = up + ((ahead < 0 ? -ahead : ahead) * map::sky_bend_halves >> 1);
+		int v = 0;
+		if (up > 0) {
+			int sh;
+			const int32_t r = recip_call(static_cast<uint32_t>(whole), &sh);
+			v = static_cast<int>((static_cast<int64_t>(up * map::sky_rows) * r) >> sh);
+		}
+		sky_v[y] = static_cast<uint8_t>(v < map::sky_rows ? v : map::sky_rows - 1);
+	}
+}
+
 COLD void aim(const camera & c) {
 	view_yaw = c.yaw;
 	for (int i = 0; i < 3; i++)
@@ -1856,6 +1944,8 @@ COLD void aim(const camera & c) {
 		aD[i] = cD[i] < 0 ? -cD[i] : cD[i];
 		aF[i] = cF[i] < 0 ? -cF[i] : cF[i];
 	}
+	if (panorama)
+		aim_sky(c.yaw, sp, cp); // after the horizon, cy
 	cam_view[0] = dot_q14(cam, cR, 14);
 	cam_view[1] = dot_q14(cam, cD, 14);
 	cam_view[2] = dot_q14(cam, cF, 14);
@@ -1909,7 +1999,7 @@ COLD void render(pixel * target) {
 	TICK(prof_walk);
 	// The rows above any the ground can reach are sky at once; the rest is undrawn, for the ground.
 	const int sky_rows = ground::present() ? ground::reach(INT32_MAX) : 0;
-	fill_gaps(0, sky_rows, ground::sky_index());
+	paint_sky(0, sky_rows);
 	fill_gaps(sky_rows, vh, ground::present() ? 0 : fog_index);
 	TICK(prof_fill);
 #ifdef RENDER_DEPTH
@@ -1920,7 +2010,7 @@ COLD void render(pixel * target) {
 	if (ground_left && ground::present()) {
 		uint32_t t0 = clock();
 		int top = ground::draw(fb, cam, view_yaw, cy, lines_left != 0);
-		fill_gaps(sky_rows, top, ground::sky_index());
+		paint_sky(sky_rows, top);
 		stats.ground_cycles = clock() - t0;
 	}
 	TICK(prof_ground);

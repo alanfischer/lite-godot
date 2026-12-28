@@ -329,12 +329,21 @@ LINE_CODE void line_pairs(
 
 // The sky: whatever is still undrawn above each column's ground, from row top down. (Above
 // top no column has ground, and render.cpp fills the sky there from its undrawn runs.)
-IWRAM_CODE void sky(renderer::pixel * fb, uint32_t c, int top) { // c: a pixel, renderer::pixel_of
+IWRAM_CODE void sky(renderer::pixel * fb, int top) {
+	int low = top;
+	for (int x = 0; x < renderer::width; x++)
+		low = ybuf[x] > low ? ybuf[x] : low;
+	const uint8_t * rows[renderer::max_rows];
+	for (int y = top; y < low; y++)
+		rows[y] = renderer::sky_row(y);
+	const uint8_t * const columns = renderer::sky_columns();
 	for (int x = 0; x < renderer::width; x++) {
 		renderer::pixel * p = fb + top * renderer::width + x;
-		for (int y = ybuf[x] - top; y > 0; y--, p += renderer::width)
+		const int u = columns[x];
+		for (const uint8_t * const * row = rows + top, * const * const end = rows + ybuf[x]; row < end;
+		     row++, p += renderer::width)
 			if (*p == 0)
-				*p = static_cast<renderer::pixel>(c);
+				renderer::put(*p, (*row)[u]);
 	}
 }
 
@@ -582,7 +591,7 @@ IWRAM_CODE int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy,
 	for (int x = 0; x < renderer::width; x++)
 		if (ybuf[x] < top)
 			top = ybuf[x];
-	sky(fb, g->sky | g->sky << (8 * sizeof(renderer::pixel) - 8), top);
+	sky(fb, top);
 	return top;
 }
 
