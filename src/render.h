@@ -25,6 +25,15 @@ typedef uint16_t pixel;
 #endif
 // A pixel of palette index c.
 inline pixel pixel_of(uint32_t c) { return static_cast<pixel>(sizeof(pixel) == 1 ? c : c | c << 8); }
+// at = pixel_of(c), in a frame. The GBA's is in mode 4's VRAM, where a byte written goes to both halves
+// of its pair: an instruction less.
+inline void put(pixel & at, uint32_t c) {
+#if defined(__arm__)
+	*reinterpret_cast<volatile uint8_t *>(&at) = static_cast<uint8_t>(c);
+#else
+	at = pixel_of(c);
+#endif
+}
 
 struct camera {
 	int32_t pos[3]; // Q16 map units
@@ -79,18 +88,23 @@ void set_view(int rows, int focal, int columns = 120);
 void set_view(int rows, int focal);
 #endif
 int view_rows();
-// fb: width x rows pixels, row after row.
+// fb: width x rows pixels, row after row; on the GBA, in mode 4's VRAM (put).
 void render(const camera & cam, pixel * fb);
+// The same in two steps, for what wants the frame's view (to_view) before it is drawn: aim, then
+// render. set_view and init undo an aim.
+void aim(const camera & cam);
+void render(pixel * fb);
 // Which leaf a point is in (0 is the solid outside).
 int point_leaf(const int32_t pos[3]);
 // For sprites drawn into the frame without a depth buffer (the GBA's): mark the leaves (point_leaf's)
 // they stand in before render(). The walk goes front to back, and as it reaches each marked leaf
-// it calls leaf_reached(l), if set; open_runs then gives what nothing nearer has drawn: row y's
-// undrawn runs [s[i], e[i]), how many (0 once the row is drawn). A leaf the walk doesn't reach
-// (out of view, or hidden whole) is never called for.
+// it calls leaf_reached(l), if set; open_mask then gives what nothing nearer has drawn of columns
+// [x0, x1) of rows [y0, y1): a bit a column, mask_words words a row; false if none is open. A leaf the
+// walk doesn't reach (out of view, or hidden whole) is never called for.
 void watch_leaf(int l, bool on);
 extern void (*leaf_reached)(int l);
-int open_runs(int y, const uint8_t *& s, const uint8_t *& e);
+constexpr int mask_words = (max_width + 31) / 32;
+bool open_mask(int x0, int x1, int y0, int y1, uint32_t * out);
 
 #ifdef RENDER_DEPTH
 // Depth testing between the BSP and the ground (the fx-CG50's build; the GBA's is coarser, below).
@@ -122,7 +136,7 @@ void set_lighting(bool on);
 bool has_lightmaps();
 #endif
 
-// The last render's view, for what is drawn over it (sprites.h): a point in view space (Q16
+// The last aim's view, for what is drawn over it (sprites.h): a point in view space (Q16
 // map units: x right, y down, z forward), the centre row and the vertical focal length. And the
 // map's fog: how much of it lies before view depth z (Q16), 0 to 256, its colour (BGR555), and
 // where it ends (Q16 view z).

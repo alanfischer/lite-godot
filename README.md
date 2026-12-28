@@ -89,7 +89,8 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `src/ladders.h` | the map's ladders as trigger bodies, whether the player is on one, and by which face |
 | `src/walk_script.h` | the player's start and input, and the walk's test script |
 | `src/lite_world.h`, `hull_blob.h`, `ground_trace.h` | the level as a `hop::lite` traceable: the map's hulls and its ground |
-| `src/sprites.cpp`, `sprites.h` | the sprite sheets; where a sprite or a spot (a shot, a burst) lands on the screen (`place`, `place_spot`); the scaling of a frame onto the screen (`raster`, through a platform's plotter); and drawing them in software at the screen's own resolution over the scaled-up frame, fogged and (with `RENDER_DEPTH`) hidden behind what is nearer |
+| `src/sprites.cpp`, `sprites.h` | the sprite sheets; where a sprite or a spot (a shot, a burst) lands on the screen (`place`, `place_spot`); the scaling of a frame onto the screen (`lay`, then `raster` through a platform's plotter); and drawing them in software at the screen's own resolution over the scaled-up frame, fogged and (with `RENDER_DEPTH`) hidden behind what is nearer |
+| `src/sections.h` | which of the GBA's memories a function or a table goes in |
 | `src/resources.h` | the resource pack: assets kept beside a build rather than in it (a file beside the calculator's add-in): sprite sheets and pictures |
 | `tools/gdsub.py` | a subset of GDScript to C++ (below) |
 | `src/host_file.h` | reading a file on the PC |

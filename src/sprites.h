@@ -1,9 +1,9 @@
 // Sprites, a game's creatures and props, prerendered from its own scenes and packed by
-// tools/sprites.py, which describes the data. A sprite stands on a point (the thing's origin), seen from one of eight directions,
-// scaled with distance and faded into the map's fog. With RENDER_DEPTH (the fx-CG50's build) each
+// tools/sprites.py, which describes the data. A sprite stands on a point (the thing's origin), seen
+// from one of eight directions, scaled with distance and faded into the map's fog. With RENDER_DEPTH (the fx-CG50's build) each
 // pixel is tested against the frame's depth, so walls, hills and the HUD's text hide it (draw(), at
 // the screen's resolution over the scaled-up frame). The GBA masks them by the renderer's walk
-// instead (`gba/sprites_gba.cpp`), with place() and raster(). A fire is a billboard, the same
+// instead (`gba/sprites_gba.cpp`), with place() and lay(). A fire is a billboard, the same
 // from every side, whose light is added to what is behind it.
 #pragma once
 #include <stdint.h>
@@ -84,64 +84,48 @@ struct placed {
 	int32_t z; // Q16 view z, for renderer::fog_of
 };
 bool place(const screen & to, int s, const int32_t feet[3], placed & out);
+// Whether a thing at feet can be in the frame's view (renderer::aim's), its cell as wide as sheet
+// s's: false only where place() would refuse it or put it past the view's sides. Cheap, for a game's
+// things to be passed over before they are sorted and turned (draw_list.h).
+bool in_view(int s, const int32_t feet[3]);
 // The square around a spot (an item with sheet spot_sheet) of radius at pos, as place()'s, for a
 // platform that draws spots its own way: its centre is the square's, its radius half its side.
 bool place_spot(const screen & to, const int32_t pos[3], int32_t radius, placed & out);
 
-// The pixels of frame f (frame_of's) of a cell cell pixels across, placed at at, inside screen
-// columns [vx0, vx1) and rows [vy0, vy1): for each screen column, plot.column(x), then for each
-// of its rows the frame covers, plot.pixel(y, i), i the sheet's colour (1 to 15). A screen pixel
-// takes the frame pixel under its centre. Four divisions a sprite (div16); the rest steps in 32 bits.
-template <class Plot>
-void raster(const uint8_t * f, int cell, const placed & at, int vx0, int vx1, int vy0, int vy1, Plot & plot) {
-	const int x0 = f[0], w = f[1]; // the columns with pixels; then each one's runs
-	if (!w)
-		return;
-	const uint16_t * col_off = reinterpret_cast<const uint16_t *>(f + 2);
-	const int64_t du = div16(int64_t(cell) << 16, at.cw), dv = div16(int64_t(cell) << 16, at.ch); // Q16 a pixel
-	int xa = static_cast<int>((at.left + div16(int64_t(x0) << 16, du) + 0xFFFF) >> 16);
-	int xb = static_cast<int>((at.left + div16(int64_t(x0 + w) << 16, du) + 0xFFFF) >> 16);
-	xa = xa < vx0 ? vx0 : xa;
-	xb = xb > vx1 ? vx1 : xb;
-	// The rows whose centres are in the cell.
-	int ya = static_cast<int>((at.top - 0x8000 + 0xFFFF) >> 16), yb = static_cast<int>((at.top + at.ch - 0x8000 + 0xFFFF) >> 16);
-	ya = ya < vy0 ? vy0 : ya;
-	yb = yb > vy1 ? vy1 : yb;
-	if (ya >= yb)
-		return;
-	// Where each screen column and row centre falls in the cell, Q16: computed once, then stepped
-	// in 32 bits, which floors to the same column and row as computing each anew.
-	const int32_t su = static_cast<int32_t>(du), sv = static_cast<int32_t>(dv);
-	const int32_t v0 = static_cast<int32_t>((((int64_t(ya) << 16) + 0x8000 - at.top) * dv) >> 16);
-	int32_t uq = static_cast<int32_t>((((int64_t(xa) << 16) + 0x8000 - at.left) * du) >> 16);
-	for (int x = xa; x < xb; x++, uq += su) {
-		const int u = (uq >> 16) - x0;
-		if (u < 0 || u >= w)
+// Where a frame of a cell cell pixels across, placed at at, falls on the screen inside columns
+// [vx0, vx1) and rows [vy0, vy1). A screen pixel takes the frame pixel under its centre. Four
+// divisions a sprite (div16); the rest steps in 32 bits.
+struct laid {
+	const uint8_t * f; // frame_of's
+	int x0, w; // the cell's columns with pixels
+	int xa, xb, ya, yb; // the screen's columns and rows
+	int32_t su, sv; // the cell's pixels a screen column and row, Q16
+	int32_t u0, v0; // where screen column xa's and row ya's centres fall in the cell, Q16
+	// For each of the cell's rows, the first screen row (of ya to yb) at or under its top: a run of
+	// the cell's rows [a, b) covers the screen's [row_y[a], row_y[b]).
+	int16_t row_y[257];
+};
+bool lay(const uint8_t * f, int cell, const placed & at, int vx0, int vx1, int vy0, int vy1, laid & out);
+
+// The pixels of a frame laid out: for each screen column, plot.column(x), then for each of its rows
+// the frame covers, plot.pixel(y, i), i the sheet's colour (1 to 15).
+template <class Plot> void raster(const laid & l, Plot & plot) {
+	const uint16_t * col_off = reinterpret_cast<const uint16_t *>(l.f + 2);
+	int32_t uq = l.u0;
+	for (int x = l.xa; x < l.xb; x++, uq += l.su) {
+		const int u = (uq >> 16) - l.x0;
+		if (u < 0 || u >= l.w)
 			continue;
 		plot.column(x);
-		const uint8_t * run = f + col_off[u]; // a row, a count, that many colours two to a byte
-		int32_t v = v0;
-		for (int y = ya; y < yb;) {
-			const int r = v >> 16;
-			while (run[0] != 0xFF && r >= run[0] + run[1])
-				run += 2 + (run[1] + 1) / 2;
-			if (run[0] == 0xFF)
-				break;
-			if (r < run[0]) { // rows above the run: on to its first
-				const int32_t to = run[0] << 16;
-				do {
-					v += sv;
-					y++;
-				} while (v < to && y < yb);
-				continue;
-			}
-			const int32_t first = run[0] << 16, past = (run[0] + run[1]) << 16;
-			do { // the run's rows
-				const int k = (v - first) >> 16;
+		// A column's runs: a row, a count, that many colours two to a byte.
+		for (const uint8_t * run = l.f + col_off[u]; run[0] != 0xFF; run += 2 + (run[1] + 1) / 2) {
+			int y = l.row_y[run[0]];
+			const int ye = l.row_y[run[0] + run[1]];
+			int32_t v = l.v0 + (y - l.ya) * l.sv - (run[0] << 16);
+			for (; y < ye; y++, v += l.sv) {
+				const int k = v >> 16;
 				plot.pixel(y, (k & 1) ? run[2 + (k >> 1)] & 15 : run[2 + (k >> 1)] >> 4);
-				y++;
-				v += sv;
-			} while (v < past && y < yb);
+			}
 		}
 	}
 }
