@@ -17,7 +17,7 @@ ENTS = [
 ]
 # The rows of the BSP's models lump its entities use: 0, the world, and 12, the door.
 MODELS = [(-64, -8, 0, 64, 8, 32) + (0,) * 7] + [(0,) * 13] * 11 + [(8, -4, 0, 40, 4.4, 96, 0, 0, 0, 70, 90, 91, 92)]
-SECTIONS, SEC_ENTITIES = 18, 16  # map.h: sec_count, sec_entities
+SECTIONS, SEC_ENTITIES = 19, 16  # map.h: sec_count, sec_entities
 
 head = 8 + 8 * SECTIONS
 with open(sys.argv[1], "wb") as f:

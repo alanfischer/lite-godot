@@ -95,6 +95,7 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `tools/gdsub.py` | a subset of GDScript to C++ (below) |
 | `src/host_file.h` | reading a file on the PC |
 | `tools/convert.py`, `ground.py` | BSP + WAD (and a terrain mesh) to the map blob, with all its entities, `--big-endian` and `--lightmaps` for the calculator |
+| `tools/sky.py` | for `convert.py --panorama`: the map's sky as a picture all the way round, from its skybox or, without one, of drifting clouds |
 | `tools/sprites.py` | sprite sheets to sprite data, 15 colours a sheet: `--big-endian` for the calculator |
 | `tools/image.py` | a picture to 16 colours for the resource pack, `--big-endian` for the calculator |
 | `tools/resources.py` | blobs into a resource pack, `--big-endian` for the calculator |

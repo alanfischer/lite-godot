@@ -36,6 +36,10 @@ What goes in, and how it changes on the way:
              map's skybox (worldspawn's skyname, from --sky), or a grey-blue without one. Their
              texture becomes that colour, and they are flagged so the GBA always draws them with
              its cheap affine spans, which are exact on a flat texture.
+  panorama   with --panorama: a picture of the sky all the way round (tools/sky.py), drawn in place
+             of that one colour: the map's skybox, or without one, clouds on a blue that goes from the
+             sky's colour at the horizon to --sky-top overhead. Some of the palette is kept for it.
+             --sky-drift turns it slowly, so its clouds drift.
   ground     with --ground: a terrain mesh (tools/ground.py), drawn by its own column
              renderer into what the BSP leaves undrawn. Its colours join the palette; index 0
              is then kept for "undrawn" (nothing else maps to it), the sky's faces are dropped
@@ -64,6 +68,7 @@ import numpy as np
 from PIL import Image
 
 import ground as ground_mod
+import sky as sky_mod
 from axes import ANGLES, q16, turned, turned_box, turned_yaw
 
 LUMPS = ["entities", "planes", "textures", "vertexes", "visibility", "nodes", "texinfo",
@@ -86,7 +91,7 @@ MAGIC = 0x31424157    # 'WAB1'
 # The blob's byte order: "<" for the GBA and the PC, ">" (--big-endian) for the fx-CG50's SH4, which
 # runs add-ins big-endian. The renderer reads the blob in place, so it must be in the CPU's order.
 OUT = "<"
-VERSION = 12
+VERSION = 13
 ENTITY = "3i2h2I2H"  # map.h: entity
 FOG_LEVELS = 16       # colormap blocks from a little fog to all fog
 FOG_BINS = 64         # steps of 1/z between the fog's far and near ends
@@ -217,10 +222,13 @@ def light_scale(level):
     return level / (LIGHT_LEVELS - 1)
 
 
-def sky_colour(folder, ents):
-    """The skybox's average colour: its four sides' upper halves and its top. A grey-blue if
-    there is no skybox to read."""
-    name = next((e.get("skyname") for e in ents if e.get("classname") == "worldspawn"), None)
+def sky_name(ents):
+    return next((e.get("skyname") for e in ents if e.get("classname") == "worldspawn"), None)
+
+
+def sky_colour(folder, name):
+    """The skybox's average colour: its four sides' upper halves and its top. None if there is no
+    skybox to read."""
     if folder and name:
         try:
             parts = []
@@ -230,14 +238,29 @@ def sky_colour(folder, ents):
             return tuple(int(round(c)) for c in np.concatenate(parts).mean(axis=0))
         except OSError:
             print(f"warning: no skybox {name} in {folder}", file=sys.stderr)
-    return (96, 104, 120)
+    return None
 
 
-def build_palette(images, fog_rgb=None):
+def fit_colours(sample, count, **how):
+    """count colours for a sample (N x 3) of them; how: PIL's quantize's, a median cut by default."""
+    side = int(math.ceil(math.sqrt(len(sample))))
+    pad = np.zeros((side * side - len(sample), 3), np.uint8)
+    img = Image.fromarray(np.concatenate([sample, pad]).reshape(side, side, 3), "RGB")
+    how = {"method": Image.Quantize.MEDIANCUT, **how}
+    q = img.quantize(colors=count, dither=Image.Dither.NONE, **how)
+    fitted = np.array(q.getpalette()[:count * 3], np.uint8).reshape(-1, 3)
+    return np.concatenate([fitted, np.zeros((count - len(fitted), 3), np.uint8)])
+
+
+SKY_COLOURS = 24  # a panorama's share of the palette, from index 1: it is drawn in these alone
+
+
+def build_palette(images, fog_rgb=None, panorama=None, sky_rgb=None):
     """One 256-colour palette for every texture, at every light level the colormap uses.
     Index 0 is black and 255 is white (kept for the HUD); 254 colours are fitted to the art,
     sampled bright and dark so that the shaded rows of the colormap have colours to land on,
-    and, with fog, part way to the fog colour, for the fog's colormaps."""
+    and, with fog, part way to the fog colour, for the fog's colormaps. With a panorama (its
+    picture), SKY_COLOURS of them are fitted to it alone, the first the sky's one colour, exactly."""
     tiles = []
     for rgb in images:
         f = rgb.astype(np.float32)
@@ -248,13 +271,12 @@ def build_palette(images, fog_rgb=None):
                 for t in (0.35, 0.7):
                     tiles.append((f * s * (1 - t) + np.float32(fog_rgb) * t).reshape(-1, 3))
     sample = np.concatenate(tiles).clip(0, 255).astype(np.uint8)
-    side = int(math.ceil(math.sqrt(len(sample))))
-    pad = np.zeros((side * side - len(sample), 3), np.uint8)
-    img = Image.fromarray(np.concatenate([sample, pad]).reshape(side, side, 3), "RGB")
-    q = img.quantize(colors=254, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-    fitted = np.array(q.getpalette()[:254 * 3], np.uint8).reshape(-1, 3)
-    if len(fitted) < 254:
-        fitted = np.concatenate([fitted, np.zeros((254 - len(fitted), 3), np.uint8)])
+    if panorama is None:
+        fitted = fit_colours(sample, 254)
+    else:
+        # Not by a median cut: it passes over what is bright and rare, a night's stars.
+        own = fit_colours(panorama.reshape(-1, 3), SKY_COLOURS - 1, method=Image.Quantize.MAXCOVERAGE, kmeans=5)
+        fitted = np.concatenate([[sky_rgb], own, fit_colours(sample, 254 - SKY_COLOURS)])
     return np.concatenate([[[0, 0, 0]], fitted, [[255, 255, 255]]]).astype(np.uint8)
 
 
@@ -281,6 +303,14 @@ def to_palette(palette, rgb, reserve0=False):
         if zero.any():
             idx[zero] = 1 + nearest(palette[1:], rgb[zero])
     return idx
+
+
+def panorama_texels(palette, panorama):
+    """The panorama in its own colours: dithered into the whole palette, it takes specks of a map's
+    strongest ones."""
+    own = palette[1:1 + SKY_COLOURS]
+    full = np.concatenate([own, np.repeat(own[-1:], 256 - SKY_COLOURS, 0)])
+    return 1 + np.minimum(to_palette(full, panorama), SKY_COLOURS - 1)
 
 
 def colormap(palette):
@@ -574,6 +604,12 @@ def main():
                     help="fog from START map units ahead to all fog at END, the far plane")
     ap.add_argument("--sky-rgb", nargs=3, type=int, metavar=("R", "G", "B"),
                     help="the sky's colour, where the map has no skybox to average")
+    ap.add_argument("--panorama", action="store_true",
+                    help="a picture of the sky, not one colour: the map's skybox, or clouds without one")
+    ap.add_argument("--sky-top", nargs=3, type=int, metavar=("R", "G", "B"),
+                    help="with clouds, the sky's colour overhead (by default the sky's colour)")
+    ap.add_argument("--sky-drift", type=float, default=0.0, metavar="DEGREES",
+                    help="how far the panorama turns a minute")
     ap.add_argument("--ground", metavar="GLB", help="the terrain mesh, as tools/ground.py reads it")
     ap.add_argument("--ground-scale", type=float, default=3.8, help="the scene's stretch of its heights")
     ap.add_argument("--ground-lift", type=float, default=2.8, help="the scene's lift of it, metres")
@@ -632,7 +668,14 @@ def main():
         tex_src.append(src)
     small = [downsample(rgb, w, h) for (w, h, rgb) in tex_src]
     has_sky = any(n.lower() == "sky" for n in tex_names) or bool(args.ground)
-    sky_rgb = (tuple(args.sky_rgb) if args.sky_rgb else sky_colour(args.sky, ents)) if has_sky else None
+    sky_rgb = panorama = None
+    if has_sky:
+        box_rgb = sky_colour(args.sky, sky_name(ents))
+        sky_rgb = tuple(args.sky_rgb or box_rgb or (96, 104, 120))
+        if args.panorama:
+            picture = (sky_mod.from_skybox(args.sky, sky_name(ents)) if box_rgb else
+                       sky_mod.clouds(sky_rgb, args.sky_top or sky_rgb))
+            panorama = picture.round().clip(0, 255).astype(np.uint8)
     extra = [np.full((8, 8, 3), sky_rgb, np.uint8)] if has_sky else []
     ground = None
     if args.ground:
@@ -645,7 +688,7 @@ def main():
         if not 0 < args.fog[0] < args.fog[1] <= 4096:
             sys.exit("--fog wants 0 < START < END <= 4096")
         extra.append(np.full((8, 8, 3), fog_rgb, np.uint8))
-    palette = build_palette([rgb for (_, _, rgb) in small] + extra, fog_rgb)
+    palette = build_palette([rgb for (_, _, rgb) in small] + extra, fog_rgb, panorama, sky_rgb)
     if ground:
         # Index 0 means "undrawn" to the ground's pass: nothing may map to it. It stays black in
         # the palette (the status bar is index 0), and black's nearest other colour stands in.
@@ -873,13 +916,17 @@ def main():
     else:
         sections["ground"] = b""
 
+    sections["sky"] = b""
+    if panorama is not None:
+        sections["sky"] = sky_mod.pack(panorama_texels(palette, panorama), sky_index, args.sky_drift, OUT)
+
     counts = {"planes": len(planes), "nodes": len(nodes), "leaves": len(leafs),
               "marks": len(marks), "faces": len(face_rows), "faceverts": len(facevert_rows),
               "verts": len(verts), "textures": len(small), "texdata": len(texbytes),
               "vis": visrow, "palette": 256, "colormap": LIGHT_LEVELS, "cameras": len(cams),
               "fog": 1 if fog else 0, "fogmaps": FOG_LEVELS if fog else 0,
               "ground": 1 if ground else 0,
-              "entities": len(ents), "lights": len(light_rows)}
+              "entities": len(ents), "lights": len(light_rows), "sky": 0 if panorama is None else 1}
     order = list(counts)
     header_size = 8 + 8 * len(order)
     body, offsets = b"", {}

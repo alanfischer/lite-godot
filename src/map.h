@@ -25,11 +25,12 @@ enum section_id {
 	sec_ground, // count 1 with ground (a terrain's heightfield), else 0
 	sec_entities, // count: the map's entities, then their brushes, keys and strings
 	sec_lights, // count: faces, each a light_map (with convert.py --lightmaps), else 0
+	sec_sky, // count 1 with a panorama (convert.py --panorama), else 0: the sky is one colour
 	sec_count
 };
 
 constexpr uint32_t blob_magic = 0x31424157; // 'WAB1'
-constexpr uint32_t blob_version = 12;
+constexpr uint32_t blob_version = 13;
 constexpr int light_levels = 32;
 
 struct section {
@@ -67,7 +68,7 @@ struct face {
 	int32_t t[3], toff;
 };
 
-constexpr uint16_t face_sky = 1; // the sky: a flat colour, full bright
+constexpr uint16_t face_sky = 1; // the sky: the panorama, or without one, a flat colour, full bright
 
 // A face's lightmap (sec_lights, one per face, then their bytes): w x h luxels, each its light
 // level times 8, from offset bytes into the section after the entries. Luxel (0, 0) is at u0,
@@ -84,6 +85,20 @@ struct texture {
 	uint8_t wshift, hshift;
 	uint16_t pad;
 	uint32_t offset;
+};
+
+// The sky's picture (tools/sky.py), all the way round: sky_columns to a turn, clockwise from above,
+// column 0's left edge towards -z. Row v, from the horizon up, is at a slope (height over distance) s
+// with v / sky_rows = s / (s + sky_bend). A row has its first quarter again at its end, so a view, 90
+// degrees across, never wraps.
+constexpr int sky_columns = 512, sky_rows = 128, sky_stride = sky_columns + sky_columns / 4;
+constexpr int sky_bend_halves = 3; // sky_bend, 1.5, in halves
+struct sky {
+	int32_t drift; // how far it turns, columns a tick of the world's, Q16
+	uint8_t index; // the palette index of the sky's one colour (the fog's, if there is fog)
+	uint8_t plain; // rows 0 to plain - 1 are all of it
+	uint16_t pad;
+	uint8_t texels[1]; // sky_rows rows of sky_stride palette indices
 };
 
 struct camera {
