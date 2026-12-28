@@ -11,7 +11,7 @@ uint32_t mask_cycles, draw_cycles;
 
 namespace {
 
-constexpr int max_shown = 100; // the game gives at most cast.h's max_visible, 100
+constexpr int max_shown = 100; // of what the game gives (app::sprites): the rest are left out
 using renderer::mask_words; // a mask's row: a bit a column
 constexpr int pool_words = 3072; // the frame's masks, 12 KB: 6 sprites the height of the screen
 constexpr int fog_steps = 8;

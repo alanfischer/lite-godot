@@ -13,8 +13,14 @@ constexpr int columns = 120; // the text's grid across
 // given (the renderer's zbuf), is set nearest of all where the text is: sprites drawn over the
 // frame later leave it showing.
 int text(renderer::pixel * fb, int x, int y, const char * s, uint8_t colour = white, uint16_t * over = nullptr);
+// The same, white, in the middle of the grid.
+void centred(renderer::pixel * fb, int y, const char * s, uint16_t * over = nullptr);
 // Writes v in decimal into buf (no sign), returns buf.
 char * utoa(uint32_t v, char * buf);
+// The same with a - before one below zero.
+char * itoa(int32_t v, char * buf);
+// Writes all 16 digits of v in hex into buf, returns buf.
+char * hex(uint64_t v, char * buf);
 // Writes v tenths as "12.3" into buf, returns buf.
 char * tenths(uint32_t v, char * buf);
 // Appends src to dst, returns the new end.

@@ -83,6 +83,7 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `src/platform.h` | what the game needs of a machine (above) |
 | `src/walk.cpp`, `walk.h` | the player between frames, and the walk's check (`walk::script_hash`, WALK_HASH) |
 | `src/render.cpp`, `render.h`, `map.h` | the renderer and the map blob's layout |
+| `src/pushers.h` | sliding a brush entity with the players who stand on it or are in its way |
 | `src/brushes.h` | the map's brush entities: where each is, whether it is shown and solid |
 | `src/ground.cpp`, `ground.h` | a terrain's columns (C loops; a GBA build brings its own ARM one), and for the GBA's sprites the ground's top in each column nearer than a depth (`watch`) |
 | `src/hud.cpp`, `hud.h` | the HUD font and the frame-rate text (`hud::tenths`) |

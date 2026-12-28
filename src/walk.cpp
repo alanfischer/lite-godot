@@ -107,6 +107,7 @@ void push(const int32_t vel[3]) {
 		player_.velocity[i] += F::from_raw(vel[i]);
 }
 
+pmove::player & body() { return player_; }
 bool on_ladder() { return on_ladder_; }
 player_world * world() { return world_; }
 uint32_t generation() { return generation_; }

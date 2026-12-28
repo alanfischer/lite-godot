@@ -1778,6 +1778,11 @@ COLD void drop_links(int l, uint8_t who) {
 
 // Which side of plane p entity b's box is on, 0 in front, or 2: both.
 COLD int sides_of(const map::plane & p, const brushes::one & b) {
+	for (int i = 0; i < 3; i++) // half of them are along an axis: the same without a multiply
+		if (p.n[i] == 1 << 30) {
+			constexpr int64_t eighth = 1 << 13;
+			return static_cast<int64_t>(b.mins[i]) * 65536 - p.dist >= -eighth ? 0 : static_cast<int64_t>(b.maxs[i]) * 65536 - p.dist <= eighth ? 1 : 2;
+		}
 	int64_t in = 0, out = 0; // its corners farthest in front and behind, Q30
 	for (int i = 0; i < 3; i++) {
 		in += static_cast<int64_t>(p.n[i]) * (p.n[i] > 0 ? b.maxs[i] : b.mins[i]);
@@ -1787,11 +1792,11 @@ COLD int sides_of(const map::plane & p, const brushes::one & b) {
 	return out - d >= -slack ? 0 : in - d <= slack ? 1 : 2;
 }
 
-// The planes that cut an entity to a leaf, where it has not moved: what is in front of each (n.p >= d) stays. And the
-// same as box_culled takes them.
+// The planes that cut an entity to a leaf, where it has not moved: what is in front of each (n.p >= d) stays, or if turned
+// what is behind. And the same as box_culled takes them.
 struct cut_plane {
 	int32_t n[3], d; // Q30, Q16
-	int8_t axis; // n is 1 along it, or if turned -1; below 0: along none
+	int8_t axis; // n is 1 along it; below 0: along none
 	bool turned;
 };
 constexpr int max_cuts = 16;
@@ -1816,13 +1821,13 @@ COLD int find_cuts(int who, int l) {
 			for (int i = 0; i < 3; i++) {
 				if (pl.n[i] == 1 << 30)
 					c.axis = static_cast<int8_t>(i);
-				c.n[i] = way * pl.n[i];
-				x.n[i] = c.n[i] >> 16;
-				x.far[i] = static_cast<uint8_t>(c.n[i] > 0 ? 3 + i : i);
-				x.near[i] = static_cast<uint8_t>(c.n[i] > 0 ? i : 3 + i);
+				c.n[i] = pl.n[i];
+				x.n[i] = way * pl.n[i] >> 16;
+				x.far[i] = static_cast<uint8_t>(way * pl.n[i] > 0 ? 3 + i : i);
+				x.near[i] = static_cast<uint8_t>(way * pl.n[i] > 0 ? i : 3 + i);
 			}
-			c.d = way * pl.dist - dot_q14(c.n, b.at, 30);
-			x.d = -(c.d >> 2);
+			c.d = pl.dist - dot_q14(c.n, b.at, 30);
+			x.d = -(way * c.d >> 2);
 		}
 		if (p == top)
 			break;
@@ -1851,7 +1856,8 @@ COLD int cut_face(int fi, int mask) {
 		int32_t d[max_face_verts + max_cuts];
 		int out = 0;
 		for (int k = 0; k < n; k++) {
-			d[k] = pl.axis < 0 ? dot_q14(pl.n, from[k], 30) - pl.d : (pl.turned ? -from[k][pl.axis] : from[k][pl.axis]) - pl.d;
+			d[k] = (pl.axis < 0 ? dot_q14(pl.n, from[k], 30) : from[k][pl.axis]) - pl.d;
+			d[k] = pl.turned ? -d[k] : d[k];
 			out += d[k] < 0;
 		}
 		if (!out)
@@ -1869,9 +1875,11 @@ COLD int cut_face(int fi, int mask) {
 				m++;
 			}
 			if ((d[k] >= 0) != (d[j] >= 0)) {
-				// From the end in front, so that both sides of the cut have the same point.
-				const int near = d[k] < 0 ? j : k, far = d[k] < 0 ? k : j;
-				uint32_t num = static_cast<uint32_t>(d[near]), den = num + static_cast<uint32_t>(-d[far]);
+				// From the end in front of the plane, whichever side stays: both have the same point, to the last bit, or a
+				// line of what is behind shows between them.
+				const bool from_j = (d[k] < 0) != pl.turned;
+				const int near = from_j ? j : k, far = from_j ? k : j;
+				uint32_t num = static_cast<uint32_t>(pl.turned ? -d[near] : d[near]), den = num + static_cast<uint32_t>(pl.turned ? d[far] : -d[far]);
 				while (den >> 16) {
 					den >>= 1;
 					num >>= 1;
@@ -2102,10 +2110,21 @@ COLD bool drawn_before(const brushes::one & a, const brushes::one & b) {
 	return brushes::before(eye, box[0], box[1], box[2], box[3]);
 }
 
+// The entities found to be out of view or behind what is drawn, a bit each: in every other leaf they are in too, this frame.
+uint8_t brush_hidden[(brushes::max + 7) / 8] EWRAM_BSS;
+COLD bool hidden(int who) {
+	constexpr int worth_a_test = 5; // faces, for box_occluded
+	uint8_t & bits = brush_hidden[who >> 3];
+	const uint8_t bit = static_cast<uint8_t>(1 << (who & 7));
+	const brushes::one & b = brushes::now.list[who];
+	if (!(bits & bit) && (box_culled(box_planes, b.mins, 31) < 0 || (b.shape->faces >= worth_a_test && box_occluded(b.mins, b.maxs))))
+		bits |= bit;
+	return bits & bit;
+}
+
 // The walk is at leaf l, which something is linked to: the entities in it, nearest first, and the sprites.
 COLD void leaf_here(int l) {
 	constexpr int most = 16;
-	constexpr int worth_a_test = 5; // faces, for box_occluded
 	const link * here[most];
 	int n = 0;
 	bool sprites = false;
@@ -2118,9 +2137,7 @@ COLD void leaf_here(int l) {
 			sprites = leaf_reached != nullptr;
 			continue;
 		}
-		const brushes::one & b = brushes::now.list[who];
-		if (b.shown && links[k].count && n < most && box_culled(box_planes, b.mins, 31) >= 0 &&
-		    !(b.shape->faces >= worth_a_test && box_occluded(b.mins, b.maxs)))
+		if (brushes::now.list[who].shown && links[k].count && n < most && !hidden(who))
 			here[n++] = &links[k];
 	}
 	occ_tests = tests;
@@ -2594,6 +2611,7 @@ COLD void render(pixel * target) {
 	far_w = 255;
 #endif
 	link_moved();
+	memset(brush_hidden, 0, sizeof brush_hidden);
 	num_kept = kept_used = 0;
 	keeping = true;
 	open_lines();

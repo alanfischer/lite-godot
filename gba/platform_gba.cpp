@@ -13,6 +13,7 @@
 //   Select + up/down  look up / down          B              swing or fire what is held (flying: down)
 //   Select + L / R    change the view         Start          fly from here / walk from here
 //   Select + A        the map's next camera   Select + left/right  the item before / after
+//   Select + B        use what is looked at, in a game that has it
 //   Select + Start    the game's menu, if it has one
 //   In the credits, A or B goes on; on the black after them, any button starts the game again.
 #include <stdint.h>
@@ -187,6 +188,8 @@ uint32_t actions() {
 			a |= act_view_next;
 		if (k & key_a)
 			a |= act_next_camera;
+		if (k & key_b)
+			a |= act_use;
 		if (k & key_start)
 			a |= act_menu;
 		return a;

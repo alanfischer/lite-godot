@@ -196,14 +196,15 @@ struct entity {
 	// The value of key, or other if it has none. Vectors ("angles", "rendercolor") are as written: in
 	// the BSP's axes, in degrees.
 	const char * get(const char * key, const char * other = "") const {
-		const uint8_t * here = reinterpret_cast<const uint8_t *>(this);
-		const key_value * kv = reinterpret_cast<const key_value *>(here + keys);
-		const char * text = reinterpret_cast<const char *>(here + strings);
+		const key_value * kv = pairs();
+		const char * text = words();
 		for (int i = 0; i < num_keys; i++)
-			if (strcmp(text + kv[i].key, key) == 0)
+			if (const char * k = text + kv[i].key; *k == *key && strcmp(k, key) == 0) // most differ in their first letter
 				return text + kv[i].value;
 		return other;
 	}
+	// Its i-th key, of num_keys, for a game to go through them.
+	const char * key(int i) const { return words() + pairs()[i].key; }
 	// The same as a whole number, what is after a point dropped; other if it isn't one.
 	int32_t number(const char * key, int32_t other = 0) const {
 		const char * s = get(key);
@@ -237,6 +238,10 @@ struct entity {
 	struct key_value {
 		uint16_t key, value; // from the start of the strings, each ended by a zero
 	};
+
+private:
+	const key_value * pairs() const { return reinterpret_cast<const key_value *>(reinterpret_cast<const uint8_t *>(this) + keys); }
+	const char * words() const { return reinterpret_cast<const char *>(this) + strings; }
 };
 
 // An entity's piece of the map, its BSP model.

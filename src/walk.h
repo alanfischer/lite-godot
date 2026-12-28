@@ -38,6 +38,9 @@ void origin(int32_t o[3]);
 // Adds vel (Q16 map units a second) to the player's velocity: a blast's push.
 void push(const int32_t vel[3]);
 
+// The player itself, for what moves it besides its own walking (pushers.h).
+pmove::player & body();
+
 // Whether the last tick had the player on a ladder.
 bool on_ladder();
 

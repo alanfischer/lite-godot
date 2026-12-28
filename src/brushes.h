@@ -27,6 +27,7 @@ struct one {
 	const map::brush * shape;
 	int32_t at[3]; // Q16 map units, what its model is moved by: its entity's "origin", till move()
 	int16_t mins[3], maxs[3]; // its bound there, whole map units, rounded outward
+	int16_t step[3]; // how far this tick has moved it, in 1/256 units, for the frames between two ticks: draw_between
 	bool shown, solid;
 	bool moved; // since the renderer last looked
 };
@@ -45,8 +46,8 @@ inline one * of_entity(const map::entity * e) {
 	return nullptr;
 }
 
-// Moves b to off (Q16 map units) from where the map has it.
-inline void move(one & b, const int32_t off[3]) {
+// Puts b at off (Q16 map units) from where the map has it, at once: it isn't seen on its way.
+inline void put(one & b, const int32_t off[3]) {
 	bool same = true;
 	for (int i = 0; i < 3; i++) {
 		const int32_t to = b.is->pos[i] + off[i];
@@ -56,6 +57,43 @@ inline void move(one & b, const int32_t off[3]) {
 		b.maxs[i] = static_cast<int16_t>(b.shape->maxs[i] + ((off[i] + 0xFFFF) >> 16));
 	}
 	b.moved = b.moved || !same;
+}
+// The same, as something that slides there in this tick.
+inline void move(one & b, const int32_t off[3]) {
+	int32_t step[3];
+	bool far = false;
+	for (int i = 0; i < 3; i++) {
+		step[i] = b.step[i] + ((b.is->pos[i] + off[i] - b.at[i]) >> 8);
+		far = far || step[i] != static_cast<int16_t>(step[i]);
+	}
+	put(b, off);
+	for (int i = 0; i < 3; i++)
+		b.step[i] = far ? int16_t {} : static_cast<int16_t>(step[i]);
+}
+
+// A tick begins: what slid in the last one stands where it got to.
+inline void begin_tick() {
+	for (int k = 0; k < now.count; k++) {
+		one & b = now.list[k];
+		if (b.step[0] | b.step[1] | b.step[2]) {
+			b.step[0] = b.step[1] = b.step[2] = 0;
+			b.moved = true; // it was drawn on its way
+		}
+	}
+}
+// For a frame a (Q16) of the way from the last tick but one to the last: what slides drawn as far on its way (back 1),
+// and after it put where it is again (back -1). The player's eye is as far on its own, so a lift stays under it.
+inline void draw_between(int32_t a, int back) {
+	for (int k = 0; k < now.count; k++) {
+		one & b = now.list[k];
+		if (!(b.step[0] | b.step[1] | b.step[2]))
+			continue;
+		int32_t off[3];
+		for (int i = 0; i < 3; i++)
+			off[i] = b.at[i] - b.is->pos[i] - back * static_cast<int32_t>((int64_t(b.step[i]) * (65536 - a)) >> 8);
+		put(b, off);
+		b.moved = back > 0;
+	}
 }
 
 // Both at once, as a func_wall_toggle is.
@@ -95,7 +133,7 @@ COLD_INLINE inline void find(const uint8_t * map) {
 		b.is = &e[i];
 		b.shape = shape;
 		const int32_t here[3] = {};
-		move(b, here);
+		put(b, here);
 		b.moved = true;
 		b.shown = shape->faces != 0;
 		b.solid = solid;

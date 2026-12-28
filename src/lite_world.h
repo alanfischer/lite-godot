@@ -112,6 +112,15 @@ public:
 		trace(result, move(hop::rounded_box<F> {}, seg));
 	}
 	bool liquid_at(const F u[3]) const { return map_.liquid_at(u); }
+	// Whether a player whose box's centre is at u is inside b, solid or not just now.
+	bool holds(const brushes::one & b, const F u[3]) const {
+		constexpr int beyond[3] = { 16 + 3, 36 + 3, 16 + 3 }; // hull 1's halves, and as much more as trace() allows
+		for (int i = 0; i < 3; ++i)
+			if (const int at = u[i].raw >> 16; at < b.mins[i] - beyond[i] || at > b.maxs[i] + beyond[i])
+				return false;
+		const F in[3] = { u[0] - F::from_raw(b.at[0]), u[1] - F::from_raw(b.at[1]), u[2] - F::from_raw(b.at[2]) };
+		return hopbsp::hull_point_contents(one_hulls_[1], b.shape->heads[1], in) == hop_bsp::CONTENTS_SOLID;
+	}
 
 private:
 	map_traceable map_;
@@ -178,6 +187,8 @@ public:
 			trace_segment(hit, seg);
 		return !hit.hit;
 	}
+
+	bool holds(const brushes::one & b, const F u[3]) const { return map_.holds(b, u); }
 
 	level(const level &) = delete; // it points at its own parts
 	level & operator=(const level &) = delete;

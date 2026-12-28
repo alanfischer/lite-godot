@@ -217,6 +217,14 @@ def light_style(text):
     return int(style), (ord(letter) - ord("a")) / 12
 
 
+def luxel_span(along):
+    """A face's first luxel along one axis of its texture, and how many: 16 texels each. along: its corners there. One
+    that is on a luxel's edge but for the rounding is on it, as it was for the map's compiler: a luxel more or
+    less, and the whole lightmap is read askew."""
+    first = math.floor(min(along) / 16 + 1e-4)
+    return first, math.ceil(max(along) / 16 - 1e-4) - first + 1
+
+
 def lit_luxels(lighting, lofs, w, h, styles, on):
     """A face's luxels, h x w x 3: its first lightmap, and as much of each of the others as on has
     their styles. styles: the face's four, 255 for none."""
@@ -563,6 +571,8 @@ def pack_entities(ents, models, drawn):
     """The entities section: map.h's entity for each, then the brushes of those with a model, then their
     key_values, then the strings. models: the BSP's models. drawn: for each, the node its faces hang from,
     how many it has, and whether it is convex."""
+    # What a game asks for most, first: a lookup goes through the keys in order.
+    ents = [{k: e[k] for k in ("classname", "targetname") if k in e} | e for e in ents]
     strings, at = bytearray(), {}
 
     def string(s):
@@ -862,11 +872,10 @@ def main():
         else:
             us = [sum(a * b for a, b in zip(verts[v], (sx, sy, sz))) + so for v in vlist]
             vs = [sum(a * b for a, b in zip(verts[v], (tx, ty, tz))) + to for v in vlist]
-            lw = math.ceil(max(us) / 16) - math.floor(min(us) / 16) + 1
-            lh = math.ceil(max(vs) / 16) - math.floor(min(vs) / 16) + 1
+            (smin, lw), (tmin, lh) = luxel_span(us), luxel_span(vs)
             rgb = lit_luxels(lighting, lofs, lw, lh, (s0, s1, s2, s3), styles_on)
             light = float(rgb.mean())
-            rect = (math.floor(min(us) / 16), math.floor(min(vs) / 16), lw, lh, rgb)
+            rect = (smin, tmin, lw, lh, rgb)
         polys.append(vlist)
         lights.append(light)
         rects.append(rect)
