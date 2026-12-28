@@ -26,6 +26,8 @@ int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy, bool open)
 // above.
 void look(const int32_t cam[3], int yaw, int cy);
 int reach(int32_t z);
+#else
+inline int reach(int32_t) { return 0; } // not worked out: no row is known to be clear
 #endif
 // The sky's colour, a palette index.
 uint8_t sky_index();

@@ -31,19 +31,8 @@
 #include <string.h>
 
 #include "render.h"
+#include "sections.h"
 #include "tables.h"
-
-#if defined(__arm__)
-#define EWRAM_BSS __attribute__((section(".ewram_bss")))
-#define IWRAM_DATA __attribute__((section(".iwram_data")))
-#define IWRAM_CODE __attribute__((section(".iwram"), noinline))
-#define COLD __attribute__((section(".rom_text"), noinline))
-#else
-#define EWRAM_BSS
-#define IWRAM_DATA
-#define IWRAM_CODE __attribute__((noinline))
-#define COLD
-#endif
 
 namespace renderer::ground {
 
@@ -465,15 +454,29 @@ COLD void look(const int32_t cam[3], int yaw, int cy) {
 	const int32_t py = ((cam[2] - g->corner[1]) >> 16) - margin_cells() * cell - side / 2;
 	const int32_t far = stretches << stretch_bits;
 	memset(stretch_high, cells[0] >> 8, sizeof stretch_high); // the water
-	const int32_t span = far + far / 2; // a corner of the view that deep
-	const int c0 = (px - span) / side, c1 = (px + span) / side + 1, r0 = (py - span) / side, r1 = (py + span) / side + 1;
-	for (int r = r0 < 0 ? 0 : r0; r <= r1 && r < blocks; r++)
-		for (int c = c0 < 0 ? 0 : c0; c <= c1 && c < blocks; c++) {
-			const int32_t x = c * side - px, y = r * side - py;
-			const int32_t z = (x * fx + y * fy_) >> 14; // its centre's depth, and how far aside it is
+	// The blocks tested are those round the corners of what passes the tests below: from radius behind
+	// the camera to far + radius ahead, and as far aside there as z + 2 radius.
+	int32_t xlo = INT32_MAX, xhi = INT32_MIN, ylo = INT32_MAX, yhi = INT32_MIN;
+	for (int k = 0; k < 4; k++) {
+		const int32_t z = k & 1 ? far + radius : -radius, a = k & 2 ? z + 2 * radius : -z - 2 * radius;
+		const int32_t x = (z * fx + a * fy_) >> 14, y = (z * fy_ - a * fx) >> 14;
+		xlo = x < xlo ? x : xlo;
+		xhi = x > xhi ? x : xhi;
+		ylo = y < ylo ? y : ylo;
+		yhi = y > yhi ? y : yhi;
+	}
+	auto first = [side](int32_t at) { return at / side > 1 ? at / side - 1 : 0; };
+	auto last_of = [side](int32_t at) { return at / side + 1 < blocks ? at / side + 1 : blocks - 1; };
+	const int c0 = first(px + xlo), c1 = last_of(px + xhi), r0 = first(py + ylo), r1 = last_of(py + yhi);
+	const int32_t dz = side * fx, da = side * fy_;
+	for (int r = r0; r <= r1; r++) {
+		const int32_t x = c0 * side - px, y = r * side - py;
+		int32_t zq = x * fx + y * fy_, aq = x * fy_ - y * fx; // Q14, a step a block
+		for (int c = c0; c <= c1; c++, zq += dz, aq += da) {
+			const int32_t z = zq >> 14; // its centre's depth, and how far aside it is
 			if (z < -radius || z - radius >= far)
 				continue;
-			const int32_t aside = (x * fy_ - y * fx) >> 14;
+			const int32_t aside = aq >> 14;
 			if ((aside < 0 ? -aside : aside) > z + 2 * radius)
 				continue; // the view is 90 degrees wide
 			const uint8_t high = block_high[r][c];
@@ -482,6 +485,7 @@ COLD void look(const int32_t cam[3], int yaw, int cy) {
 				if (high > stretch_high[k])
 					stretch_high[k] = high;
 		}
+	}
 	const int32_t eye = (cam[1] - g->base) >> 16, hstep = g->step >> 16;
 	int top = vh, k = 0;
 	for (int i = 0; i < num_steps; i++) {
@@ -502,7 +506,7 @@ COLD int reach(int32_t z) {
 }
 #endif
 
-COLD int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy, bool open) {
+IWRAM_CODE int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy, bool open) {
 	stats = draw_stats {};
 	if (!g)
 		return 0;

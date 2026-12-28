@@ -11,6 +11,7 @@
 @   2. u and v there: (p * r) >> (sh - extra), as tex_coord(), over the pairs in place.
 @   3. The pixels, segment by segment: the step from the boundaries, then a jump into an
 @      unrolled 16-pixel body (a segment is at most 16 pixels).
+@ A span whose depth doesn't change along it (qa 0) skips the first two: see 7 below.
 @ Boundary k is at x0 + 16 k, and the last at x1. Values step by wrapping adds, as lin() and
 @ draw_span do, so the last is the value at x0 plus n one-pixel steps.
 @
@@ -68,6 +69,8 @@ span_arm:
     ldmia   r6, {r6, r7, r8}        @ qa, qb, qc
     mla     r0, r6, r2, r8
     mla     r0, r7, r1, r0
+    cmp     r6, #0                  @ one depth all along (a floor's row): one divide does
+    beq     7f
     mla     r12, r6, r4, r0
     @ dst = fb + 120 y + x0, kept in r9 over pass 1, then on the stack
     ldr     r9, =span_globals
@@ -205,26 +208,107 @@ span_arm:
     mov     lr, lr, asr #6
     add     r1, lr, r12, lsl #16
     sub     r9, r9, r6
-    @ jump into the body at pixel 16 - len: 7 instructions (28 bytes) each
+6:  @ jump into the body at pixel 16 - len: 6 instructions (24 bytes) each. A byte written to mode
+    @ 4's VRAM goes to both pixels of its pair
     rsb     r6, r6, #16
-    rsb     r6, r6, r6, lsl #3
-    add     pc, pc, r6, lsl #2
+    add     r6, r6, r6, lsl #1
+    add     pc, pc, r6, lsl #3
     nop
     .rept 16
     and     r6, r4, r0, lsr #4
     orr     r6, r6, r0, lsr #26
     ldrb    r6, [r2, r6]
     ldrb    r6, [r3, r6]
-    add     r6, r6, r6, lsl #8
-    strh    r6, [r5], #2
+    strb    r6, [r5], #2
     add     r0, r0, r1
     .endr
     subs    r7, r7, #1
     bne     3b
+    subs    r9, r9, #16             @ 0 left, but for a span of one depth
+    movge   r7, #1
+    movge   r6, #16
+    bge     6b
     mov     r0, #0
     add     sp, sp, #8 + S_SIZE
     pop     {r4-r11, lr}
     bx      lr
+
+@ --- a span of one depth ----------------------------------------------------------------
+@ u and v are linear all along it: 1/q once, u and v at x0 and their steps a pixel, then the body
+@ in one go, its first pass the odd pixels. In: r0 q, r1 y, r2 x0, r4 n, lr F.
+7:
+    ldr     r12, =span_globals
+    ldr     r5, [r12, #G_FB]
+    ldr     r5, [r5]
+    rsb     r11, r1, r1, lsl #4
+    add     r11, r2, r11, lsl #3
+    add     r5, r5, r11, lsl #1     @ dst
+    ldr     r12, [r12, #G_RECIP]
+    sub     r12, r12, #1024
+    cmp     r0, #1                  @ as pass 1
+    movlt   r0, #1
+    mov     r6, #61
+    cmp     r0, #0x8000
+    movlo   r0, r0, lsl #16
+    sublo   r6, r6, #16
+    cmp     r0, #0x800000
+    movlo   r0, r0, lsl #8
+    sublo   r6, r6, #8
+    cmp     r0, #0x8000000
+    movlo   r0, r0, lsl #4
+    sublo   r6, r6, #4
+    cmp     r0, #0x20000000
+    movlo   r0, r0, lsl #2
+    sublo   r6, r6, #2
+    cmp     r0, #0x40000000
+    movlo   r0, r0, lsl #1
+    sublo   r6, r6, #1
+    mov     r7, r0, lsr #22
+    add     r7, r12, r7, lsl #2
+    ldmia   r7, {r7, r8}
+    mov     r9, r0, lsl #10
+    mov     r9, r9, lsr #18
+    sub     r8, r7, r8
+    umull   r10, r11, r8, r9
+    mov     r10, r10, lsr #14
+    orr     r10, r10, r11, lsl #18
+    sub     r8, r7, r10             @ r; r6 sh
+    ldr     r0, [sp, #S_BUF]        @ Pu, Pv at x0
+    ldr     r1, [sp, #S_BUF + 4]
+    sub     sp, sp, #8              @ as the other spans have it by now
+    sub     r6, r6, #32
+    ldr     r7, [lr, #F_USHIFT]
+    subs    r7, r6, r7              @ sh - extra - 32, as pass 2
+    bmi     9f
+    ldr     r9, [lr, #F_VSHIFT]
+    subs    r9, r6, r9
+    bmi     9f
+    ldr     r2, [lr, #F_UA]
+    ldr     r3, [lr, #F_VA]
+    smull   r10, r11, r0, r8
+    mov     r0, r11, asr r7         @ u
+    smull   r10, r11, r1, r8
+    mov     r1, r11, asr r9         @ v
+    smull   r10, r11, r2, r8
+    mov     r2, r11, asr r7         @ du
+    smull   r10, r11, r3, r8
+    mov     r3, r11, asr r9         @ dv
+    mov     r0, r0, asr #6          @ pack_uv, pack_step
+    mov     r1, r1, lsl #10
+    mov     r1, r1, lsr #16
+    orr     r0, r1, r0, lsl #16
+    mov     r2, r2, asr #6
+    mov     r3, r3, asr #6
+    add     r1, r3, r2, lsl #16
+    ldr     r2, [lr, #F_TEX]
+    ldr     r3, [lr, #F_CMAP]
+    sub     r9, r4, #1
+    and     r6, r9, #15
+    add     r6, r6, #1              @ the first pass: 1 to 16
+    sub     r9, r4, r6              @ and the pixels after it
+    mov     r4, #0xFC0
+    mov     r7, #1
+    b       6b
 
 9:  @ a shift under 32: the C version draws this span
     mov     r0, #1

@@ -1,0 +1,15 @@
+// Where the GBA keeps things (gba/gba.ld): 32 KB of fast memory, IWRAM, which the renderer's hot code
+// and tables get; the slow EWRAM; and the cartridge, slowest. Elsewhere these say nothing.
+#pragma once
+
+#if defined(__arm__)
+#define EWRAM_BSS __attribute__((section(".ewram_bss")))
+#define IWRAM_DATA __attribute__((section(".iwram_data")))
+#define IWRAM_CODE __attribute__((target("arm"), section(".iwram"), noinline)) // ARM, in Thumb files too
+#define COLD __attribute__((section(".rom_text"), noinline)) // run once a frame or less: ROM
+#else
+#define EWRAM_BSS
+#define IWRAM_DATA
+#define IWRAM_CODE __attribute__((noinline))
+#define COLD
+#endif

@@ -10,6 +10,7 @@
 
 #include "angle.h"
 #include "render.h"
+#include "sections.h"
 
 namespace sprites {
 namespace {
@@ -129,15 +130,20 @@ const uint8_t * frame_of(int s, int c, int d) {
 	return blob + table[(h->dirs == 1 ? 0 : d & 7) * h->columns + c];
 }
 
+// p in view space (to_view): false nearer than sprites are drawn, or past the far plane.
+static bool at_depth(const int32_t p[3], int32_t v[3]) {
+	renderer::to_view(p, v);
+	return v[2] >= renderer::near_plane * 4 && v[2] < renderer::far_plane();
+}
+
 bool place(const screen & to, int s, const int32_t feet[3], placed & out) {
 	const header * h = set_of(s);
 	if (!h || (h->flags & flag_screen))
 		return false;
 	int32_t v[3];
-	renderer::to_view(feet, v);
-	const int32_t z = v[2];
-	if (z < renderer::near_plane * 4 || z >= renderer::far_plane())
+	if (!at_depth(feet, v))
 		return false;
+	const int32_t z = v[2];
 	// The feet and the cell's size, in Q16 screen pixels: the renderer's projection, then the
 	// frame's scaling onto the screen. One division, 1/z (2^48 / z, under 2^28), the rest by it:
 	// a 64-bit division is slow on these CPUs (1400 cycles on the GBA's). It is div16's 2^46 / z
@@ -160,12 +166,23 @@ bool place(const screen & to, int s, const int32_t feet[3], placed & out) {
 	return true;
 }
 
+bool in_view(int s, const int32_t feet[3]) {
+	const header * h = set_of(s);
+	if (!h)
+		return false;
+	int32_t v[3];
+	if (!at_depth(feet, v))
+		return false;
+	const int32_t z = v[2];
+	// The view is 90 degrees wide: its sides are where |x| is z. 4 units more, for rounding.
+	return (v[0] < 0 ? -v[0] : v[0]) - h->span / 2 <= z + (4 << 16);
+}
+
 bool place_spot(const screen & to, const int32_t pos[3], int32_t radius, placed & out) {
 	int32_t v[3];
-	renderer::to_view(pos, v);
-	const int32_t z = v[2];
-	if (z < renderer::near_plane * 4 || z >= renderer::far_plane())
+	if (!at_depth(pos, v))
 		return false;
+	const int32_t z = v[2];
 	const int64_t half = renderer::width / 2, fy = renderer::focal_rows();
 	auto over_z = [z](int64_t x) { return x >= 0 ? div16(x, z) : -div16(-x, z); }; // Q16 x / z
 	const int64_t fx = (half << 16) + over_z(half * v[0]); // renderer columns, Q16
@@ -174,6 +191,53 @@ bool place_spot(const screen & to, const int32_t pos[3], int32_t radius, placed 
 	int64_t r = over_z(half * radius) * to.xscale2 / 2; // Q16 screen pixels
 	r = r < (1 << 16) ? (1 << 16) : r > (60 << 16) ? (60 << 16) : r;
 	out = placed { sx - r, sy - r, 2 * r, 2 * r, z };
+	return true;
+}
+
+// laid::row_y.
+IWRAM_CODE static void lay_rows(laid & l, int cell) {
+	int16_t * out = l.row_y, * const end = out + cell + 1;
+	int32_t v = l.v0, row = 0; // the row out is for, Q16
+	int y = l.ya;
+	for (const int32_t sv = l.sv; y < l.yb; y++, v += sv)
+		for (; row <= v; row += 1 << 16) {
+			*out++ = static_cast<int16_t>(y);
+			if (out == end)
+				return;
+		}
+	while (out < end)
+		*out++ = static_cast<int16_t>(y);
+}
+
+bool lay(const uint8_t * f, int cell, const placed & at, int vx0, int vx1, int vy0, int vy1, laid & out) {
+	const int x0 = f[0], w = f[1]; // the columns with pixels; then each one's runs
+	if (!w)
+		return false;
+	const int64_t du = div16(int64_t(cell) << 16, at.cw), dv = div16(int64_t(cell) << 16, at.ch); // Q16 a pixel
+	int xa = static_cast<int>((at.left + div16(int64_t(x0) << 16, du) + 0xFFFF) >> 16);
+	int xb = static_cast<int>((at.left + div16(int64_t(x0 + w) << 16, du) + 0xFFFF) >> 16);
+	xa = xa < vx0 ? vx0 : xa;
+	xb = xb > vx1 ? vx1 : xb;
+	// The rows whose centres are in the cell.
+	int ya = static_cast<int>((at.top - 0x8000 + 0xFFFF) >> 16), yb = static_cast<int>((at.top + at.ch - 0x8000 + 0xFFFF) >> 16);
+	ya = ya < vy0 ? vy0 : ya;
+	yb = yb > vy1 ? vy1 : yb;
+	if (xa >= xb || ya >= yb)
+		return false;
+	// Where each screen column and row centre falls in the cell: computed once, then stepped in 32
+	// bits, which floors to the same column and row as computing each anew.
+	out.f = f;
+	out.x0 = x0;
+	out.w = w;
+	out.xa = xa;
+	out.xb = xb;
+	out.ya = ya;
+	out.yb = yb;
+	out.su = static_cast<int32_t>(du);
+	out.sv = static_cast<int32_t>(dv);
+	out.v0 = static_cast<int32_t>((((int64_t(ya) << 16) + 0x8000 - at.top) * dv) >> 16);
+	out.u0 = static_cast<int32_t>((((int64_t(xa) << 16) + 0x8000 - at.left) * du) >> 16);
+	lay_rows(out, cell);
 	return true;
 }
 
@@ -244,15 +308,16 @@ void draw(const screen & to, int s, int c, int d, const int32_t feet[3]) {
 	for (int y = vy0; y < vy1 && y - vy0 < 256; y++)
 		plot.row_of[y - vy0] = static_cast<uint8_t>((y - vy0) * 2 / to.yscale2);
 #endif
-	raster(f, h->cell, at, vx0, vx1, vy0, vy1, plot);
+	laid l;
+	if (lay(f, h->cell, at, vx0, vx1, vy0, vy1, l))
+		raster(l, plot);
 }
 
 void spot(const screen & to, const int32_t pos[3], int32_t radius, uint16_t colour, bool glow, int level) {
 	int32_t v[3];
-	renderer::to_view(pos, v);
-	const int32_t z = v[2];
-	if (z < renderer::near_plane * 4 || z >= renderer::far_plane())
+	if (!at_depth(pos, v))
 		return;
+	const int32_t z = v[2];
 	const int rows = renderer::view_rows(), fy = renderer::focal_rows();
 	const int64_t half = renderer::width / 2;
 	const int64_t fx = (half << 16) + (half * v[0] << 16) / z;

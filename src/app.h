@@ -25,7 +25,8 @@ void screen_tick(uint32_t pressed);
 void screen_frame(uint32_t since_us);
 
 // The frame's sprites as seen from eye (platform.h's sprites_ahead), the farthest first, a (Q16) of
-// the way from the tick before to the last; how many into n. They stay till the next call.
+// the way from the tick before to the last; how many into n. They stay till the next call. Called with
+// the renderer aimed from eye (renderer::aim): draw_list.h passes over what is out of that view.
 const sprites::item * sprites(const int32_t eye[3], int32_t a, int & n);
 // What is being said, as rows of text, at most rows_max of them; how many (0: nothing).
 int caption(caption::rows & out, int rows_max);

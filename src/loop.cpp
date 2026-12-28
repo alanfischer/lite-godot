@@ -354,10 +354,11 @@ bool frame() {
 
 	renderer::pixel * const fb = platform::frame();
 	int shown;
+	renderer::aim(view); // for the sprites to be placed by
 	const sprites::item * const items = app::sprites(view.pos, a, shown);
 	sprites_ahead(items, shown);
 	uint32_t t0r = ticks();
-	renderer::render(view, fb);
+	renderer::render(fb);
 	info.render_us = ticks_to_us(ticks() - t0r);
 	frame_drawn();
 	draw_hud(fb);

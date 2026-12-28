@@ -12,7 +12,7 @@ uint32_t mask_cycles, draw_cycles;
 namespace {
 
 constexpr int max_shown = 100; // the game gives at most cast.h's max_visible, 100
-constexpr int row_words = (renderer::width + 31) / 32; // a mask's row: a bit a column
+using renderer::mask_words; // a mask's row: a bit a column
 constexpr int pool_words = 3072; // the frame's masks, 12 KB: 6 sprites the height of the screen
 constexpr int fog_steps = 8;
 constexpr int cached_sheets = 16;
@@ -62,10 +62,12 @@ int leaf_of(const int32_t feet[3]) {
 }
 
 // The map's colour nearest r, g, b (5 bits each).
-int nearest(int r, int g, int b) {
+IWRAM_CODE int nearest(int r, int g, int b) {
 	int best = 0, best_d = INT32_MAX;
+	const uint16_t * const colours = pal;
 	for (int i = 0; i < 256; i++) {
-		const int dr = (pal[i] & 31) - r, dg = ((pal[i] >> 5) & 31) - g, db = ((pal[i] >> 10) & 31) - b;
+		const int c = colours[i];
+		const int dr = (c & 31) - r, dg = ((c >> 5) & 31) - g, db = ((c >> 10) & 31) - b;
 		const int d = 3 * dr * dr + 4 * dg * dg + 2 * db * db;
 		if (d < best_d)
 			best_d = d, best = i;
@@ -80,8 +82,8 @@ inline void rgb_of(uint16_t c, int & r, int & g, int & b) {
 	b = c & 31;
 }
 
-// A sheet's colours as the map's, faded step / fog_steps into the fog: matching them takes 15,000
-// cycles, so they are kept for the first sheets seen (sheet numbers aren't small: sprites.h gives
+// A sheet's colours as the map's, faded step / fog_steps into the fog: matching them is slow,
+// so they are kept for the first sheets seen (sheet numbers aren't small: sprites.h gives
 // each pack entry its own 16); out is used for the rest.
 int slot_sheet[cached_sheets]; // -1: free
 uint8_t index_of[cached_sheets][fog_steps + 1][16];
@@ -136,15 +138,6 @@ int lit(uint16_t under, int r, int g, int b) {
 	return sum_index[key];
 }
 
-// Bits [a, b) of a mask's row.
-void open(uint32_t * row, int a, int b) {
-	while (a < b) {
-		const int w = a >> 5, lo = a & 31, hi = b - (w << 5) < 32 ? b - (w << 5) : 32;
-		row[w] |= (hi == 32 ? ~0u : (1u << hi) - 1) & ~((1u << lo) - 1);
-		a = (w << 5) + hi;
-	}
-}
-
 // The walk has reached leaf l: what it has left undrawn of each sprite there's cell is where the
 // sprite can show.
 void reached(int l) {
@@ -164,26 +157,16 @@ void reached(int l) {
 		s.x1 = static_cast<int16_t>(x1 > renderer::width ? renderer::width : x1 < 0 ? 0 : x1);
 		s.y0 = static_cast<int16_t>(y0 < 0 ? 0 : y0 > rows ? rows : y0);
 		s.y1 = static_cast<int16_t>(y1 > rows ? rows : y1 < 0 ? 0 : y1);
-		const int words = (s.y1 - s.y0) * row_words, top_words = (s.x1 - s.x0 + 3) / 4;
+		const int words = (s.y1 - s.y0) * mask_words, top_words = (s.x1 - s.x0 + 3) / 4;
 		if (s.x0 >= s.x1 || s.y0 >= s.y1 || pool_used + words + top_words > pool_words)
 			continue;
+		if (!renderer::open_mask(s.x0, s.x1, s.y0, s.y1, pool + pool_used))
+			continue; // hidden whole
 		s.mask = pool_used;
-		uint8_t * tops = reinterpret_cast<uint8_t *>(pool + s.mask + words);
-		renderer::ground::watch(s.at.z, tops, s.x0, s.x1);
+		uint8_t * const tops = reinterpret_cast<uint8_t *>(pool + s.mask + words);
 		s.tops = tops;
 		pool_used += words + top_words;
-		for (int y = s.y0; y < s.y1; y++) {
-			uint32_t * row = pool + s.mask + (y - s.y0) * row_words;
-			for (int w = 0; w < row_words; w++)
-				row[w] = 0;
-			const uint8_t *rs, *re;
-			const int n = renderer::open_runs(y, rs, re);
-			for (int i = 0; i < n; i++) {
-				const int a = rs[i] > s.x0 ? rs[i] : s.x0, b = re[i] < s.x1 ? re[i] : s.x1;
-				if (a < b)
-					open(row, a, b);
-			}
-		}
+		renderer::ground::watch(s.at.z, tops, s.x0, s.x1);
 	}
 	mask_cycles += gba::cycles() - t0;
 }
@@ -195,33 +178,82 @@ void unwatch() {
 	count = 0;
 }
 
-// Plotting into the frame, where the mask is open: the sheet's colour as the map's, or a fire's
-// light added to what is there.
+// Plotting into the frame, where the mask is open: a spot's colour, or its or a fire's light
+// added to what is there.
 struct plot_base {
 	uint16_t * fb;
 	const uint32_t * mask;
 	int y0;
 	const uint8_t * tops; // shown's, from column x0
 	int x0;
-	uint16_t * col;
-	int word;
-	uint32_t bit;
-	int top; // this column's
+	// This column's:
+	uint16_t * col = nullptr;
+	int word = 0;
+	uint32_t bit = 0;
+	int top = 0;
 	void column(int x) {
 		col = fb + x;
 		word = x >> 5;
 		bit = 1u << (x & 31);
 		top = tops[x - x0];
 	}
-	bool open_at(int y) const { return y < top && (mask[(y - y0) * row_words + word] & bit); }
+	bool open_at(int y) const { return y < top && (mask[(y - y0) * mask_words + word] & bit); }
 };
-struct plot_opaque : plot_base {
+
+// A sheet's frame in the map's colours, through the mask: sprites::raster's columns and runs, written
+// out, in ARM in IWRAM. stride 0 with one row of mask, all ones, is no mask.
+struct masked {
+	uint16_t * fb;
+	const uint32_t * mask; // row y0's
+	int stride; // the mask's words a row
+	int y0;
+	const uint8_t * tops; // column 0's: shown's
 	const uint8_t * index;
-	void pixel(int y, int i) {
-		if (open_at(y))
-			col[y * renderer::width] = static_cast<uint16_t>(index[i] * 0x101);
-	}
 };
+IWRAM_CODE void draw_columns(
+    const sprites::laid & l, const masked & m) {
+	const uint16_t * const col_off = reinterpret_cast<const uint16_t *>(l.f + 2);
+	uint8_t index[16]; // on the stack, in IWRAM
+	for (int i = 0; i < 16; i++)
+		index[i] = m.index[i];
+	const int32_t sv = l.sv;
+	const int stride = m.stride;
+	int32_t uq = l.u0;
+	for (int x = l.xa; x < l.xb; x++, uq += l.su) {
+		const int u = (uq >> 16) - l.x0;
+		if (static_cast<unsigned>(u) >= static_cast<unsigned>(l.w))
+			continue;
+		const int top = m.tops[x];
+		const uint32_t bit = 1u << (x & 31);
+		for (const uint8_t * run = l.f + col_off[u];;) {
+			const int first = *run++;
+			if (first == 0xFF)
+				break;
+			const int count = *run++;
+			const uint8_t * const colours = run;
+			run += (count + 1) >> 1;
+			int y = l.row_y[first], n = l.row_y[first + count];
+			if (y >= top)
+				break; // the ground hides the rest of the column
+			n = (n < top ? n : top) - y;
+			if (n <= 0)
+				continue;
+			int32_t v = l.v0 + (y - l.ya) * sv - (first << 16);
+			const uint32_t * open = m.mask + (y - m.y0) * stride + (x >> 5);
+			uint16_t * p = m.fb + y * renderer::width + x;
+			do {
+				if (*open & bit) {
+					const uint32_t two = colours[v >> 17];
+					renderer::put(*p, index[v & 0x10000 ? two & 15 : two >> 4]);
+				}
+				v += sv;
+				open += stride;
+				p += renderer::width;
+			} while (--n);
+		}
+	}
+}
+
 // A round spot (a bolt, a rock, a burst), its centre and radius place_spot's square's: each row's
 // span in the circle, through the mask, in one colour or (a glow) its light added.
 void draw_spot(const plot_base & base, const sprites::placed & at, int x0, int x1, int y0, int y1, int index, int r, int g,
@@ -242,19 +274,10 @@ void draw_spot(const plot_base & base, const sprites::placed & at, int x0, int x
 			if (!p.open_at(y))
 				continue;
 			uint16_t & o = p.col[y * renderer::width];
-			o = static_cast<uint16_t>((glow ? lit(pal[o & 0xFF], r, g, b) : index) * 0x101);
+			o = renderer::pixel_of(static_cast<uint32_t>(glow ? lit(pal[o & 0xFF], r, g, b) : index));
 		}
 	}
 }
-
-// A sheet on the screen (a held weapon): nearer than everything, so with no mask.
-struct plot_screen {
-	uint16_t * fb;
-	const uint8_t * index;
-	uint16_t * col;
-	void column(int x) { col = fb + x; }
-	void pixel(int y, int i) { col[y * renderer::width] = static_cast<uint16_t>(index[i] * 0x101); }
-};
 
 // A sheet on the screen in the square at the view's right end, as tall as the view, as the
 // calculator draws it (sprites.cpp's draw): square on the screen, so as many columns across as
@@ -268,8 +291,14 @@ void draw_on_screen(uint16_t * fb, const sprites::item & it) {
 	const sprites::placed at { int64_t(renderer::width - across) << 16, 0, int64_t(across) << 16, int64_t(rows) << 16,
 		renderer::near_plane };
 	uint8_t scratch[16];
-	plot_screen p { fb, colours_of(it.sheet, 0, info, scratch), nullptr };
-	sprites::raster(f, info.cell, at, renderer::width - across, renderer::width, 0, rows, p);
+	static const uint32_t all[mask_words] = { ~0u, ~0u, ~0u, ~0u }; // nearer than everything, so with no mask
+	uint8_t tops[renderer::width];
+	for (uint8_t & t : tops)
+		t = static_cast<uint8_t>(rows);
+	const masked m { fb, all, 0, 0, tops, colours_of(it.sheet, 0, info, scratch) };
+	sprites::laid l;
+	if (sprites::lay(f, info.cell, at, renderer::width - across, renderer::width, 0, rows, l))
+		draw_columns(l, m);
 }
 
 struct plot_light : plot_base {
@@ -278,7 +307,7 @@ struct plot_light : plot_base {
 		if (!open_at(y))
 			return;
 		uint16_t & p = col[y * renderer::width];
-		p = static_cast<uint16_t>(lit(pal[p & 0xFF], r[i], g[i], b[i]) * 0x101);
+		p = renderer::pixel_of(static_cast<uint32_t>(lit(pal[p & 0xFF], r[i], g[i], b[i])));
 	}
 };
 
@@ -329,7 +358,7 @@ void draw(uint16_t * fb) {
 				g += (((fc >> 5) & 31) - g) * fog >> 8;
 				b += (((fc >> 10) & 31) - b) * fog >> 8;
 			}
-			const plot_base base { fb, pool + s.mask, s.y0, s.tops, s.x0, nullptr, 0, 0, 0 };
+			const plot_base base { fb, pool + s.mask, s.y0, s.tops, s.x0 };
 			draw_spot(base, s.at, s.x0, s.x1, s.y0, s.y1, s.it->glow ? 0 : nearest(r, g, b), r, g, b, s.it->glow);
 			continue;
 		}
@@ -338,9 +367,11 @@ void draw(uint16_t * fb) {
 		if (s.mask < 0 || !f || !sprites::info_of(s.it->sheet, info))
 			continue;
 		const int step = (renderer::fog_of(s.at.z) * fog_steps + 128) >> 8;
-		const plot_base base { fb, pool + s.mask, s.y0, s.tops, s.x0, nullptr, 0, 0, 0 };
+		sprites::laid l;
+		if (!sprites::lay(f, info.cell, s.at, s.x0, s.x1, s.y0, s.y1, l))
+			continue;
 		if (info.flags & sprites::flag_add) {
-			plot_light p { base, {}, {}, {} };
+			plot_light p { { fb, pool + s.mask, s.y0, s.tops, s.x0 }, {}, {}, {} };
 			const int keep = 256 - step * 256 / fog_steps; // a fire's light fades in the fog
 			for (int i = 0; i < 16; i++) {
 				rgb_of(info.colours[i], p.r[i], p.g[i], p.b[i]);
@@ -348,11 +379,10 @@ void draw(uint16_t * fb) {
 				p.g[i] = p.g[i] * keep >> 8;
 				p.b[i] = p.b[i] * keep >> 8;
 			}
-			sprites::raster(f, info.cell, s.at, s.x0, s.x1, s.y0, s.y1, p);
+			sprites::raster(l, p);
 		} else {
 			uint8_t scratch[16];
-			plot_opaque p { base, colours_of(s.it->sheet, step, info, scratch) };
-			sprites::raster(f, info.cell, s.at, s.x0, s.x1, s.y0, s.y1, p);
+			draw_columns(l, { fb, pool + s.mask, mask_words, s.y0, s.tops - s.x0, colours_of(s.it->sheet, step, info, scratch) });
 		}
 	}
 	unwatch();

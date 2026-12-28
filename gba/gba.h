@@ -3,6 +3,8 @@
 #pragma once
 #include <stdint.h>
 
+#include "sections.h"
+
 #define REG16(a) (*reinterpret_cast<volatile uint16_t *>(a))
 #define REG_DISPCNT REG16(0x04000000)
 #define REG_VCOUNT REG16(0x04000006)
@@ -20,7 +22,6 @@
 #define REG_DEBUG_FLAGS REG16(0x04FFF700)
 #define DEBUG_STRING (reinterpret_cast<volatile char *>(0x04FFF600))
 #define PALETTE (reinterpret_cast<volatile uint16_t *>(0x05000000))
-#define EWRAM_BSS __attribute__((section(".ewram_bss")))
 
 namespace gba {
 
