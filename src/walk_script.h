@@ -45,8 +45,9 @@ inline start_pose start_of(const uint8_t * blob) {
 inline F cos_of(int yaw) { return F::from_raw(sin_q14[(yaw & 1023) + 256] * 4); }
 inline F sin_of(int yaw) { return F::from_raw(sin_q14[yaw & 1023] * 4); }
 
-// The input: move forward, back, or strafe in the facing, normalised on the diagonals.
-inline pmove::command make_command(int yaw, int forward, int side, bool jump, bool sprint) {
+// The input: move forward, back, or strafe in the facing, normalised on the diagonals. pitch, up
+// positive, is for a ladder: where the eye looks is where it climbs.
+inline pmove::command make_command(int yaw, int forward, int side, bool jump, bool sprint, int pitch = 0) {
 	pmove::command c;
 	const F fx = -sin_of(yaw), fz = -cos_of(yaw); // forward: along x, and along z
 	const F rx = -fz, rz = fx; // right
@@ -58,6 +59,15 @@ inline pmove::command make_command(int yaw, int forward, int side, bool jump, bo
 	}
 	c.wish[0] = x;
 	c.wish[1] = z;
+	c.climb[0] = x;
+	c.climb[2] = z;
+	if (pitch && forward) { // the part of it that is forward tilts with the look
+		const F ahead = forward && side ? pmove::lit(0.70710678) * forward : F::from_int(forward);
+		const F lost = (F::from_int(1) - cos_of(pitch)) * ahead;
+		c.climb[0] = x - fx * lost;
+		c.climb[1] = sin_of(pitch) * ahead;
+		c.climb[2] = z - fz * lost;
+	}
 	c.jump = jump;
 	c.sprint = sprint;
 	return c;

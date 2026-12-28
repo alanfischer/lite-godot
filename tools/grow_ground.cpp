@@ -2,9 +2,9 @@
 //
 //   grow_ground GROUND.bin HULLS.bin
 //
-// GROUND.bin is a ground section as tools/ground.py packs it, up to the end of its floor;
-// HULLS.bin gets what follows: a map::ground_hull for each hull, then their heights. ground.py
-// appends it.
+// GROUND.bin is a ground section as tools/ground.py packs it, up to the end of its cells, then the
+// floor, size x size bytes. HULLS.bin gets what follows the cells in the blob, which leaves the
+// floor itself out: a map::ground_hull for each hull, then their heights. ground.py appends it.
 //
 // The grids are grown by hop-godot's hop_heightfield_hull.h, the code src/ground_trace.h then
 // traces them with, here in double. The floor's points are the cells' centres and its heights
@@ -60,9 +60,9 @@ int main(int argc, char ** argv) {
 	f.cell[0] = f.cell[1] = 1.0;
 	const double cell = g.cell / 65536.0;
 
-	// The records, then each grid's heights, from a 4-byte boundary after the floor.
-	const size_t pad = (4 - in.size() % 4) % 4;
-	size_t at = in.size() + pad + sizeof(map::ground_hull) * map::ground_hull_count;
+	// The records, then each grid's heights, from a 4-byte boundary after the cells.
+	const size_t pad = (4 - floor_at % 4) % 4;
+	size_t at = floor_at + pad + sizeof(map::ground_hull) * map::ground_hull_count;
 	map::ground_hull hulls[map::ground_hull_count];
 	std::vector<uint16_t> data[map::ground_hull_count];
 	for (int h = 0; h < map::ground_hull_count; ++h) {

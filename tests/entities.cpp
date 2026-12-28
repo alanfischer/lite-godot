@@ -27,6 +27,12 @@ int main(int, char ** argv) {
 	CHECK(e[2].is("func_door") && e[2].model == 12 && e[2].yaw == e[0].yaw && e[2].pos[0] == 0);
 	CHECK(strcmp(e[2].get("wait"), "3.5") == 0 && e[2].number("wait") == 3 && e[2].number("lip") == -4);
 	CHECK(strcmp(e[2].get("angle"), "-1") == 0);
+	const map::brush * door = e[2].shape();
+	CHECK(door && e[0].shape() && !e[1].shape() && !e[3].shape());
+	CHECK(e[0].shape()->mins[0] == -64 && e[0].shape()->maxs[1] == 32);
+	const int16_t *lo = door->mins, *hi = door->maxs;
+	CHECK(lo[0] == -40 && lo[1] == 0 && lo[2] == -4 && hi[0] == -8 && hi[1] == 96 && hi[2] == 4);
+	CHECK(door->heads[0] == 70 && door->heads[1] == 90);
 	CHECK(e[3].pos[1] == 32768 && e[3].model == -1 && ((e[3].yaw - e[1].yaw) & 1023) == 256);
 	CHECK(e[3].number("speed", 7) == 7 && e[3].number("missing", -1) == -1);
 	CHECK(strcmp(e[3].get("targetname", "nobody"), "") == 0 && strcmp(e[0].get("targetname", "nobody"), "nobody") == 0);
