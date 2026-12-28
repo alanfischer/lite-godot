@@ -5,6 +5,7 @@
 #   GAME       the game's folder: game.cpp (app.h's functions), player_config.h, and game_gba.h, what
 #              platform_gba.cpp needs of a game
 #   MAPS       its maps' blobs (convert.py's), for the renderer's limits
+#   TEX_RAM    bytes of EWRAM for a map's textures, if they fit (by default 80 KB): 0 for a game whose don't
 #   HOP_GODOT, HOP, PMOVE   where hop-godot, hop and pmove-godot are (by default beside lite-godot)
 #
 # $(eval $(call gba_rom,name,TITLE,FLAGS,CODE)) makes $(B)/name.gba, platform_gba.cpp compiled with
@@ -34,6 +35,7 @@ NG       := $(LITE)/gba
 # The walk's physics, header only: hop (hop::lite), hop-godot's BSP and heightfield traces, and
 # pmove-godot's player move.
 HOP_GODOT ?= $(LITE)/../hop-godot
+TEX_RAM   ?= 81920
 HOP       ?= $(HOP_GODOT)/extern/hop
 PMOVE     ?= $(LITE)/../pmove-godot
 
@@ -107,7 +109,7 @@ $(B)/fixed16_gba_s.o: $(NG)/fixed16_gba.s | $(B)
 
 define gba_rom
 $(B)/platform_$(1).o: $(NG)/platform_gba.cpp $$(HDRS)
-	$$(CXX) $$(CXXFLAGS) -mthumb $(3) -c $$< -o $$@
+	$$(CXX) $$(CXXFLAGS) -mthumb -DTEX_RAM=$(TEX_RAM) $(3) -c $$< -o $$@
 $(B)/$(1).elf: $$(OBJS) $(B)/platform_$(1).o $(NG)/gba.ld
 	$$(CXX) $$(LDFLAGS) $$(OBJS) $(B)/platform_$(1).o -lstdc++ -lc -lgcc -o $$@ -Wl,-Map,$(B)/$(1).map
 $(B)/$(1).gba: $(B)/$(1).elf $(NG)/gbaheader.py

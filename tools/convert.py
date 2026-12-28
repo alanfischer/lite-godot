@@ -15,7 +15,8 @@ What goes in, and how it changes on the way:
   textures   resampled from the full-size WAD image to at most 64 texels a side (box filter),
              mapped onto one global 256-colour palette shared by every texture, and tiled up
              to exactly 64 x 64 (the GBA's texel fetch assumes it).
-  light      one level per face, 0..31: the average of its lightmap (style 0), area-weighted over
+  light      one level per face, 0..31: the average of its lightmap (style 0, and with --style those
+             the map's scripts turn on, a sun they dim for one), area-weighted over
              merged faces. Faces whose texture name starts with '~' (stained glass) are full
              bright. Unlit faces get a dim floor.
   colormap   32 rows of 256 bytes: row l maps a palette colour to its nearest colour at light l.
@@ -49,6 +50,13 @@ What goes in, and how it changes on the way:
              the game's baked bot waypoints (places a player can reach: an open map's random
              floors are mostly mountain tops). Each has a random yaw. Seeded, so the same map
              always gives the same samples.
+  brushes    the pieces of the map that are entities (doors, banners, ladders): each keeps its faces, on
+             its own vertices, and its own part of the tree, so that the renderer can draw it wherever
+             it has moved to. Left out are the faces nobody sees: those of triggers and ladders, those
+             in a tool's texture, and an entity's with a rendermode and no renderamt. A "{" texture is
+             see-through where it is palette colour 255: those texels are index 0.
+  blends     for each way a rendermode mixes a brush with what is behind it, a 256 x 256 table: the
+             colour of row its colour, column the one behind.
   entities   all of the map's, each with all its keys, for the game to read (map::entities): where it
              stands (its origin, Q16 map units), its yaw (1024 to a turn) and its BSP model worked
              out, and the keys as they are written. Maps repeat themselves (a TFC map's goals and
@@ -91,8 +99,14 @@ MAGIC = 0x31424157    # 'WAB1'
 # The blob's byte order: "<" for the GBA and the PC, ">" (--big-endian) for the fx-CG50's SH4, which
 # runs add-ins big-endian. The renderer reads the blob in place, so it must be in the CPU's order.
 OUT = "<"
-VERSION = 13
+VERSION = 14
 ENTITY = "3i2h2I2H"  # map.h: entity
+BRUSH = "14h"         # map.h: brush
+MAX_BLENDS = 15       # map.h: face_blend_shift, four bits
+MAX_MODEL_DEPTH = 64  # render.cpp: model_depth
+# Textures of the map tools' own, and classes, that are never drawn on a brush entity.
+TOOL_TEXTURES = {"aaatrigger", "clip", "null", "origin", "hint", "skip", "bevel", "translucent"}
+UNSEEN_CLASSES = ("trigger_", "func_ladder")
 FOG_LEVELS = 16       # colormap blocks from a little fog to all fog
 FOG_BINS = 64         # steps of 1/z between the fog's far and near ends
 FOG_BIN_BITS = 12     # the renderer's fog value is bin * 2^12
@@ -152,7 +166,7 @@ def parse_miptex(d, pos):
     pal_at = pos + o3 + (w // 8) * (h // 8)
     ncol = struct.unpack_from("<H", d, pal_at)[0]
     pal = np.frombuffer(d, np.uint8, ncol * 3, pal_at + 2).reshape(ncol, 3)
-    return w, h, pal[idx]
+    return w, h, pal[idx], idx == 255
 
 
 def downsample(rgb, w, h):
@@ -165,6 +179,20 @@ def downsample(rgb, w, h):
     if (tw, th) != (w, h):
         img = img.resize((tw, th), Image.BOX)
     return tw, th, np.asarray(img, np.uint8)
+
+
+def downsample_masked(rgb, clear, w, h):
+    """downsample() for a "{" texture: a texel is the mean of what can be seen in it, and see-through
+    if that is under half of it. With the size and the texels, which are see-through."""
+    seen = np.where(clear, 0, 255).astype(np.uint8)
+    solid = rgb[~clear].mean(axis=0).round().astype(np.uint8) if not clear.all() else np.zeros(3, np.uint8)
+    tw, th, part = downsample(np.repeat(seen[:, :, None], 3, 2), w, h)
+    _, _, lit = downsample(np.where(clear[:, :, None], 0, rgb).astype(np.uint8), w, h)
+    cover = np.maximum(part.astype(np.float32), 1) / 255
+    out = (lit / cover).round().clip(0, 255).astype(np.uint8)
+    gone = part[:, :, 0] < 128
+    out[gone] = solid  # so that the palette isn't fitted to what nobody sees
+    return tw, th, out, gone
 
 
 # Light curve: lightmap average (0..255) to level 0..31. GoldSrc maps are lit dim and drawn
@@ -181,7 +209,24 @@ def luxel_levels(rgb):
     return np.round(level * 8).astype(np.uint8)
 
 
-def face_lightmap(members, rects, lighting, step):
+def light_style(text):
+    """--style's 42=f: a lightstyle, and how bright it is as GoldSrc has it, a to z with m 1."""
+    style, _, letter = text.partition("=")
+    if not style.isdigit() or len(letter) != 1 or not "a" <= letter <= "z":
+        raise argparse.ArgumentTypeError("wants STYLE=LETTER, a (dark) to z, m as compiled")
+    return int(style), (ord(letter) - ord("a")) / 12
+
+
+def lit_luxels(lighting, lofs, w, h, styles, on):
+    """A face's luxels, h x w x 3: its first lightmap, and as much of each of the others as on has
+    their styles. styles: the face's four, 255 for none."""
+    size = w * h * 3
+    parts = [(on.get(style, 0.0 if k else 1.0), k) for k, style in enumerate(styles) if style != 255]
+    out = sum(np.frombuffer(lighting, np.uint8, size, lofs + k * size) * np.float64(much) for much, k in parts if much)
+    return np.minimum(out, 255.0).reshape(h, w, 3) if np.ndim(out) else np.zeros((h, w, 3))
+
+
+def face_lightmap(members, rects, step):
     """A merged face's lightmap: its parts' luxels on one grid (they share a texinfo), the gaps
     filled from their neighbours. (smin, tmin): the grid's luxel 0 in luxels; then the bytes,
     h x w. With step 2, the mean of each 2 x 2 luxels."""
@@ -191,8 +236,7 @@ def face_lightmap(members, rects, lighting, step):
     h = max(r[1] + r[3] for r in parts) - t0
     grid = np.zeros((h, w), np.float32)
     have = np.zeros((h, w), bool)
-    for (rs, rt, rw, rh, lofs) in parts:
-        rgb = np.frombuffer(lighting, np.uint8, rw * rh * 3, lofs).reshape(rh, rw, 3)
+    for (rs, rt, rw, rh, rgb) in parts:
         grid[rt - t0:rt - t0 + rh, rs - s0:rs - s0 + rw] = luxel_levels(rgb)
         have[rt - t0:rt - t0 + rh, rs - s0:rs - s0 + rw] = True
     while not have.all():  # each gap takes the mean of its filled neighbours, a ring at a time
@@ -318,6 +362,43 @@ def colormap(palette):
     for level in range(LIGHT_LEVELS):
         rows.append(nearest(palette, palette.astype(np.float32) * light_scale(level)))
     return np.array(rows, np.uint8)
+
+
+def render_look(e):
+    """How a brush entity's rendermode has it drawn: None, not at all but for a "{" texture; False, as the
+    map is; else its blend, ("add", amount) or ("mix", amount, colour or None for its texture's). As
+    Wizard Wars' entity_render.gd reads them."""
+    def whole(key, other):
+        try:
+            return int(float(e.get(key) or other))
+        except ValueError:
+            return other
+    mode, amount = whole("rendermode", 0), max(0, min(255, whole("renderamt", 0)))
+    if mode == 0:
+        return False
+    if amount == 0:
+        return None
+    if mode == 5:
+        return "add", amount
+    if mode == 1:
+        rgb = [int(float(c)) for c in (e.get("rendercolor", "").split() + ["255"] * 3)[:3]]
+        return "mix", amount, tuple(max(0, min(255, c)) for c in rgb)
+    return False if mode == 4 and amount == 255 else ("mix", amount, None)
+
+
+def blend_table(palette, blend, reserve0):
+    """The palette index of each colour (row) blended over each (column)."""
+    src = palette.astype(np.float32)
+    dst = src[None, :, :]
+    a = blend[1] / 255
+    if blend[0] == "add":
+        out = src[:, None, :] * a + dst
+    else:
+        over = src if blend[2] is None else np.repeat(np.float32([blend[2]]), 256, 0)
+        out = over[:, None, :] * a + dst * (1 - a)
+    out = out.clip(0, 255)
+    index = nearest(palette[1:], out) + 1 if reserve0 else nearest(palette, out)
+    return index.astype(np.uint8).tobytes()
 
 
 def fog_maps(palette, fog_rgb):
@@ -470,16 +551,18 @@ def facing(e):
     return max(float(e.get("angle", 0)), 0.0)
 
 
-def pack_brush(model, origin):
-    """map.h's brush: a row of the models lump, for an entity at origin (turned)."""
+def pack_brush(model, origin, root, faces, convex):
+    """map.h's brush: a row of the models lump, for an entity at origin (turned), with the node its faces
+    hang from, how many it has, and whether it is convex."""
     a, b = turned(model[0:3]), turned(model[3:6])
     bound = [max(-32768, min(32767, round(pick(p, q) + o))) for pick in (min, max) for p, q, o in zip(a, b, origin)]
-    return struct.pack(OUT + "8h", *bound, *model[9:11])
+    return struct.pack(OUT + BRUSH, *bound, *model[9:13], root, faces, convex, 0)
 
 
-def pack_entities(ents, models):
+def pack_entities(ents, models, drawn):
     """The entities section: map.h's entity for each, then the brushes of those with a model, then their
-    key_values, then the strings. models: the BSP's models."""
+    key_values, then the strings. models: the BSP's models. drawn: for each, the node its faces hang from,
+    how many it has, and whether it is convex."""
     strings, at = bytearray(), {}
 
     def string(s):
@@ -507,7 +590,7 @@ def pack_entities(ents, models):
             words = (size * (len(ents) - i) + len(brushes)) // 4
             if words > 0xFFFF:
                 sys.exit("the map has too many entities")
-            brushes += pack_brush(models[model], origin)
+            brushes += pack_brush(models[model], origin, *drawn[model])
         rows.append((e, origin, model, words))
     keys_at = size * len(ents) + len(brushes)
     strings_at = keys_at + 4 * len(pairs)
@@ -616,6 +699,8 @@ def main():
     ap.add_argument("--water", type=float, default=-5.0, help="the water's level, metres")
     ap.add_argument("--lightmaps", nargs="?", type=int, const=1, choices=(1, 2), metavar="STEP",
                     help="also write each face's lightmap, every STEP luxels (1 or 2)")
+    ap.add_argument("--style", action="append", type=light_style, default=[], metavar="STYLE=LETTER",
+                    help="a lightstyle the map's scripts set, and to what: 42=f")
     ap.add_argument("--big-endian", action="store_true",
                     help="write the blob big-endian, for the fx-CG50")
     ap.add_argument("--ground-trim", action="store_true",
@@ -642,6 +727,22 @@ def main():
     vis = bsp.blob("visibility")
     ents = bsp.entities()
 
+    # The brush entities: which model is whose, and which model a node and its faces are.
+    models = bsp.rows("models")
+    owner = {}
+    for e in ents:
+        model = e.get("model", "")
+        if model.startswith("*") and 0 < int(model[1:]) < len(models):
+            owner[int(model[1:])] = e
+    node_model = [0] * len(nodes)
+    for m, row in enumerate(models[1:], 1):
+        below = [row[9]]
+        while below:
+            n = below.pop()
+            if n >= 0:
+                node_model[n] = m
+                below += nodes[n][1:3]
+
     # --- textures -------------------------------------------------------------------------
     tdata = bsp.blob("textures")
     ntex = struct.unpack_from("<i", tdata, 0)[0]
@@ -649,11 +750,12 @@ def main():
     wad = {}
     for path in reversed(args.wad):  # the first WAD named wins
         wad.update(read_wad(path))
-    tex_names, tex_src = [], []
+    tex_names, tex_src, tex_clear = [], [], []  # tex_clear: which texels are see-through
     for off in toffs:
         if off < 0:  # an empty slot: no face uses it
             tex_names.append("")
             tex_src.append((16, 16, np.full((16, 16, 3), 128, np.uint8)))
+            tex_clear.append(None)
             continue
         name, w, h, o0, *_ = struct.unpack_from("<16sII4I", tdata, off)
         name = name.split(b"\0")[0].decode()
@@ -663,10 +765,40 @@ def main():
             src = wad[name.lower()]
         else:
             print(f"warning: texture {name} not found; using grey", file=sys.stderr)
-            src = (w, h, np.full((h, w, 3), 128, np.uint8))
+            src = (w, h, np.full((h, w, 3), 128, np.uint8), None)
         tex_names.append(name)
-        tex_src.append(src)
-    small = [downsample(rgb, w, h) for (w, h, rgb) in tex_src]
+        tex_src.append(src[:3])
+        tex_clear.append(src[3])
+
+    def look_of(fi, m):
+        """How face fi of model m is drawn: None, not at all; else its blend (render_look) and whether it
+        is see-through in places."""
+        name = tex_names[texinfo[faces[fi][4]][8]].lower()
+        if not m:
+            return False, False
+        if m not in owner or name in TOOL_TEXTURES or owner[m]["classname"].startswith(UNSEEN_CLASSES):
+            return None
+        look = render_look(owner[m])
+        if name.startswith("{"):  # its holes are all of rendermode 4 for it, whatever the renderamt
+            solid_mode = (owner[m].get("rendermode") or "0").strip() == "4"
+            return (False, True) if solid_mode else None if look is None else (look, True)
+        return None if look is None else (look, False)
+
+    looks = {}
+    for ni, nd in enumerate(nodes):
+        for fi in range(nd[9], nd[9] + nd[10]):
+            looks[fi] = look_of(fi, node_model[ni])
+    masked = {texinfo[faces[fi][4]][8] for fi, look in looks.items() if look and look[1]}
+    small, clear = [], {}
+    for i, (w, h, rgb) in enumerate(tex_src):
+        if i in masked and tex_clear[i] is not None:
+            tw, th, rgb, clear[i] = downsample_masked(rgb, tex_clear[i], w, h)
+            small.append((tw, th, rgb))
+        else:
+            small.append(downsample(rgb, w, h))
+    blends = sorted({look[0] for look in looks.values() if look and look[0]}, key=repr)
+    if len(blends) > MAX_BLENDS:
+        sys.exit(f"the brush entities blend {len(blends)} ways: {MAX_BLENDS} at most")
     has_sky = any(n.lower() == "sky" for n in tex_names) or bool(args.ground)
     sky_rgb = panorama = None
     if has_sky:
@@ -702,17 +834,20 @@ def main():
     # Every texture is stored 64 x 64, so the GBA's texel fetch uses constant shifts and masks.
     # A smaller one is tiled up: it repeats anyway, so drawing is unchanged.
     tex_idx = []
-    for name, (tw, th, rgb) in zip(tex_names, small):
+    for i, (name, (tw, th, rgb)) in enumerate(zip(tex_names, small)):
         if name.lower() == "sky":
             tex_idx.append(np.full((MAX_TEX, MAX_TEX), sky_index, np.uint8))
             continue
-        idx = to_palette(palette, rgb, bool(ground))
+        idx = to_palette(palette, rgb, bool(ground) or i in clear)
+        if i in clear:
+            idx[clear[i]] = 0
         tex_idx.append(np.tile(idx, (MAX_TEX // th, MAX_TEX // tw)))
 
     # --- faces ------------------------------------------------------------------------------
     # Per BSP face: its polygon (vertex indices), and its light as (lightmap average, or None
     # for full bright) with its area as the weight when faces merge.
-    polys, lights, areas, rects = [], [], [], []  # rects: (smin, tmin, w, h, offset) in luxels
+    polys, lights, areas, rects = [], [], [], []  # rects: (smin, tmin, w, h, its luxels) in luxels
+    styles_on = dict(args.style)
     for fi, (pl, side, fe, ne, ti, s0, s1, s2, s3, lofs) in enumerate(faces):
         vlist = []
         for k in range(ne):
@@ -729,8 +864,9 @@ def main():
             vs = [sum(a * b for a, b in zip(verts[v], (tx, ty, tz))) + to for v in vlist]
             lw = math.ceil(max(us) / 16) - math.floor(min(us) / 16) + 1
             lh = math.ceil(max(vs) / 16) - math.floor(min(vs) / 16) + 1
-            light = float(np.frombuffer(lighting, np.uint8, lw * lh * 3, lofs).mean())
-            rect = (math.floor(min(us) / 16), math.floor(min(vs) / 16), lw, lh, lofs)
+            rgb = lit_luxels(lighting, lofs, lw, lh, (s0, s1, s2, s3), styles_on)
+            light = float(rgb.mean())
+            rect = (math.floor(min(us) / 16), math.floor(min(vs) / 16), lw, lh, rgb)
         polys.append(vlist)
         lights.append(light)
         rects.append(rect)
@@ -749,6 +885,8 @@ def main():
         for fi in range(nd[9], nd[9] + nd[10]):
             if ground and tex_names[texinfo[faces[fi][4]][8]].lower() == "sky":
                 continue  # the ground's pass paints the sky
+            if looks[fi] is None:
+                continue  # nobody sees it
             groups.setdefault((faces[fi][4], faces[fi][1]), []).append(fi)
         for (ti, side), fis in groups.items():
             items = [[list(polys[fi]), [fi]] for fi in fis]
@@ -778,25 +916,37 @@ def main():
                 else:
                     w = sum(areas[fi] for fi in members) or 1.0
                     light = sum(lights[fi] * areas[fi] for fi in members) / w
-                new_faces.append((nd[0], side, ti, poly, light, members))
+                look = looks[members[0]]
+                if look[0]:
+                    light = None  # GoldSrc doesn't light what it blends
+                new_faces.append((nd[0], side, ti, poly, light, members, look, node_model[ni]))
         node_faces.append((first, len(new_faces) - first))
 
     face_rows, facevert_rows = [], []
     refs = sum(len(f[3]) for f in new_faces)
-    new_faces = [(pl, side, ti, drop_collinear(vlist, verts), light, members)
-                 for pl, side, ti, vlist, light, members in new_faces]
+    new_faces = [(f[0], f[1], f[2], drop_collinear(f[3], verts), *f[4:]) for f in new_faces]
     left = sum(len(f[3]) for f in new_faces)
     worst = max(len(f[3]) for f in new_faces)
     if worst > MAX_FACE_VERTS:
         sys.exit(f"a face has {worst} vertices; the renderer takes {MAX_FACE_VERTS}")
     print(f"face vertices: {refs}, {left} without collinear ones", file=sys.stderr)
-    for pl, side, ti, vlist, light, _ in new_faces:
+    # A brush entity's vertices are its own: the renderer keeps a vertex once a frame, where it has moved to.
+    own = {}
+    for f in new_faces:
+        if f[7]:
+            for k, v in enumerate(f[3]):
+                if (f[7], v) not in own:
+                    own[f[7], v] = len(verts)
+                    verts.append(verts[v])
+                f[3][k] = own[f[7], v]
+    for pl, side, ti, vlist, light, _, look, _ in new_faces:
         sx, sy, sz, so, tx, ty, tz, to, miptex, flags = texinfo[ti]
         w0, h0, _ = tex_src[miptex]
         tw, th, _ = small[miptex]
         ks, kt = tw / w0, th / h0
         level = LIGHT_LEVELS - 1 if light is None else light_level(light)
         flags = 1 if tex_names[miptex].lower() == "sky" else 0  # bit 0: sky, always affine
+        flags |= (2 if look[1] else 0) | (blends.index(look[0]) + 1 << 4 if look[0] else 0)  # map.h: face_holes, face_blend
         face_rows.append((pl, side, level, len(facevert_rows), len(vlist), miptex, flags,
                           [round(c * ks * (1 << 24)) for c in turned((sx, sy, sz))], q16(so * ks),
                           [round(c * kt * (1 << 24)) for c in turned((tx, ty, tz))], q16(to * kt)))
@@ -808,7 +958,7 @@ def main():
     light_rows, light_bytes = [], b""
     if args.lightmaps:
         step = args.lightmaps
-        for pl, side, ti, vlist, light, members in new_faces:
+        for pl, side, ti, vlist, light, members, *_ in new_faces:
             if light is None or any(rects[fi] is None for fi in members):
                 light_rows.append((0, 0, 0, 0, 0, 0, 0))
                 continue
@@ -816,7 +966,7 @@ def main():
             w0, h0, _ = tex_src[miptex]
             tw, th, _ = small[miptex]
             ks, kt = tw / w0, th / h0
-            s0, t0, grid = face_lightmap(members, rects, lighting, step)
+            s0, t0, grid = face_lightmap(members, rects, step)
             mid = (step - 1) / 2  # the middle of a 2 x 2, in luxels
             light_rows.append((len(light_bytes), grid.shape[1], grid.shape[0],
                                q16(16 * (s0 + mid) * ks), q16(16 * (t0 + mid) * kt),
@@ -837,6 +987,55 @@ def main():
     marks = new_marks
     print(f"faces: {len(faces)} in the BSP, {len(new_faces)} after merging", file=sys.stderr)
 
+    # Each brush entity's part of the tree: its boxes as tight as its faces, and what has none cut off.
+    nodes = [list(n) for n in nodes]
+    drawn = [(0, 0, 0)] * len(models)  # pack_entities' for each
+
+    def fit(n, depth):
+        """The box and the faces under node n."""
+        if n < 0:
+            return None, 0
+        if depth > MAX_MODEL_DEPTH:
+            sys.exit(f"a brush entity's tree is over {MAX_MODEL_DEPTH} deep")
+        first, count = node_faces[n]
+        pts = [verts[v] for f in new_faces[first:first + count] for v in f[3]]
+        for side in (1, 2):
+            box, more = fit(nodes[n][side], depth + 1)
+            count += more
+            if more:
+                pts += [box[:3], box[3:]]
+            else:
+                nodes[n][side] = -1
+        if not count:
+            return None, 0
+        box = [math.floor(min(p[i] for p in pts)) for i in range(3)] + [math.ceil(max(p[i] for p in pts)) for i in range(3)]
+        nodes[n][3:9] = box
+        return box, count
+
+    def in_order(n, first):
+        """Whether the nodes under n are numbered from the root down, the first child's before the second's,
+        as every compiler's are (render.cpp counts on it). The number after the last, or -1."""
+        if n < 0 or first < 0:
+            return first
+        return -1 if n != first else in_order(nodes[n][2], in_order(nodes[n][1], first + 1))
+
+    for m, row in enumerate(models[1:], 1):
+        if m in owner and in_order(row[9], row[9]) < 0:
+            sys.exit(f"brush entity *{m}'s nodes are out of order")
+        count = fit(row[9], 1)[1]
+        if not count:
+            drawn[m] = -1, 0, 0
+            continue
+        mine = new_faces[node_faces[row[9]][0]:][:count]
+        corners = [verts[v] for v in {v for f in mine for v in f[3]}]
+
+        def behind(f):
+            """Whether all of it is behind face f."""
+            *n, d, _ = planes[f[0]]
+            way = -1 if f[1] else 1
+            return all(way * (sum(a * b for a, b in zip(n, p)) - d) < 0.1 for p in corners)
+        drawn[m] = row[9], count, int(all(behind(f) for f in mine))
+
     # --- tree -------------------------------------------------------------------------------
     node_parent = [-1] * len(nodes)
     leaf_parent = [-1] * len(leafs)
@@ -850,7 +1049,7 @@ def main():
     visrow = ((numleafs + 7) // 8 + 3) & ~3
     # The PVS has rows for the world's leaves only (the brush entities' leaves come after them,
     # and the renderer never reaches them), and its rows are only as long as the world's leaves.
-    visleafs = bsp.rows("models")[0][13]
+    visleafs = models[0][13]
     vis_rows = bytearray()
     for i in range(1, len(leafs)):
         row = decompress_vis(vis, leafs[i][1], visleafs) if i <= visleafs else b""
@@ -899,7 +1098,8 @@ def main():
     sections["colormap"] = cmap.tobytes()
     sections["cameras"] = b"".join(
         struct.pack(OUT + "3ihh", *(q16(c) for c in turned((x, y, z))), turned_yaw(yaw), pitch) for x, y, z, yaw, pitch in cams)
-    sections["entities"] = pack_entities(ents, bsp.rows("models"))
+    sections["entities"] = pack_entities(ents, models, drawn)
+    sections["blends"] = b"".join(blend_table(palette, b, bool(ground)) for b in blends)
     sections["fog"] = fog[0] if fog else b""
     sections["fogmaps"] = fog[1].tobytes() if fog else b""
     sections["lights"] = (b"".join(struct.pack(OUT + "IHH4i", off, w, h, u0, v0, su, sv)
@@ -926,7 +1126,8 @@ def main():
               "vis": visrow, "palette": 256, "colormap": LIGHT_LEVELS, "cameras": len(cams),
               "fog": 1 if fog else 0, "fogmaps": FOG_LEVELS if fog else 0,
               "ground": 1 if ground else 0,
-              "entities": len(ents), "lights": len(light_rows), "sky": 0 if panorama is None else 1}
+              "entities": len(ents), "lights": len(light_rows), "sky": 0 if panorama is None else 1,
+              "blends": len(blends)}
     order = list(counts)
     header_size = 8 + 8 * len(order)
     body, offsets = b"", {}

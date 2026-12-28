@@ -2,6 +2,7 @@
 // (on the GBA in EWRAM: gba.ld); this file only holds the player between frames.
 #include "walk.h"
 
+#include "brushes.h"
 #include "ladders.h"
 #include "walk_player.h"
 
@@ -62,6 +63,7 @@ bool init(const uint8_t * map, const uint8_t * hulls) {
 	if (!hulls::load_hulls(hulls, hulls_))
 		return false;
 	map_ = map;
+	brushes::find(map);
 	ground_ = map::ground_of(map);
 	ladders_.find(map);
 	level_ = walk_player::make_level(level_mem_, map, ground_, hulls_);

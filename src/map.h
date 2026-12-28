@@ -26,11 +26,12 @@ enum section_id {
 	sec_entities, // count: the map's entities, then their brushes, keys and strings
 	sec_lights, // count: faces, each a light_map (with convert.py --lightmaps), else 0
 	sec_sky, // count 1 with a panorama (convert.py --panorama), else 0: the sky is one colour
+	sec_blends, // count: tables of 256 x 256 (face_blend), else 0
 	sec_count
 };
 
 constexpr uint32_t blob_magic = 0x31424157; // 'WAB1'
-constexpr uint32_t blob_version = 13;
+constexpr uint32_t blob_version = 14;
 constexpr int light_levels = 32;
 
 struct section {
@@ -63,12 +64,17 @@ struct leaf {
 struct face {
 	uint16_t plane;
 	uint8_t side, light; // side 1: faces against the plane
-	uint16_t firstvert, numverts, tex, flags; // flags: face_sky
+	uint16_t firstvert, numverts, tex, flags; // flags: face_sky and the rest below
 	int32_t s[3], soff; // u = s.p + soff: s Q24, soff Q16 texels
 	int32_t t[3], toff;
 };
 
 constexpr uint16_t face_sky = 1; // the sky: the panorama, or without one, a flat colour, full bright
+constexpr uint16_t face_holes = 2; // a "{" texture: texel 0 is see-through
+// Mixed with what is behind it: its colour c over d is blends[t][c << 8 | d], t this less 1; 0 for not.
+constexpr int face_blend_shift = 4;
+constexpr uint16_t face_blend = 15 << face_blend_shift;
+constexpr uint16_t face_through = face_holes | face_blend; // what is behind it shows
 
 // A face's lightmap (sec_lights, one per face, then their bytes): w x h luxels, each its light
 // level times 8, from offset bytes into the section after the entries. Luxel (0, 0) is at u0,
@@ -210,6 +216,22 @@ struct entity {
 			n = n * 10 + (*s - '0');
 		return minus ? -n : n;
 	}
+	// The same in thousandths, "3.5" 3500, up to a million whole ones.
+	int32_t thousandths(const char * key, int32_t other = 0) const {
+		const char * s = get(key);
+		const bool minus = *s == '-';
+		s += minus;
+		if (*s != '.' && (*s < '0' || *s > '9'))
+			return other;
+		int32_t n = 0;
+		for (; *s >= '0' && *s <= '9'; s++)
+			n = n < 100000 ? n * 10 + (*s - '0') : 1000000;
+		n *= 1000;
+		if (*s == '.')
+			for (int32_t part = 100; *++s >= '0' && *s <= '9'; part /= 10)
+				n += (*s - '0') * part;
+		return minus ? -n : n;
+	}
 	bool is(const char * classname) const { return strcmp(get("classname"), classname) == 0; }
 
 	struct key_value {
@@ -220,7 +242,13 @@ struct entity {
 // An entity's piece of the map, its BSP model.
 struct brush {
 	int16_t mins[3], maxs[3]; // whole map units, the entity's "origin" added
-	int16_t heads[2]; // the roots of its hulls 0 and 1 in the hull blob (hull_blob.h), before that is added
+	int16_t heads[4]; // the roots of its hulls in the hull blob (hull_blob.h), before that is added
+	// The part of the tree its faces are on, not joined to the world's: its root in sec_nodes (below 0: none), and
+	// how many there are, less those never seen (convert.py). Its nodes' boxes are its faces'.
+	int16_t node;
+	uint16_t faces;
+	uint16_t convex; // 1: no face of it can hide another, so they go in any order
+	uint16_t pad;
 };
 inline const brush * entity::shape() const {
 	return brush_at ? reinterpret_cast<const brush *>(reinterpret_cast<const uint8_t *>(this) + 4 * brush_at) : nullptr;
@@ -239,7 +267,7 @@ static_assert(sizeof(leaf) == 24, "");
 static_assert(sizeof(face) == 44, "");
 static_assert(sizeof(texture) == 12, "");
 static_assert(sizeof(camera) == 16, "");
-static_assert(sizeof(brush) == 16, "");
+static_assert(sizeof(brush) == 28, "");
 static_assert(sizeof(entity) == 28, "");
 static_assert(sizeof(ground_hull) == 44, "");
 

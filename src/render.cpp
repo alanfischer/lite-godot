@@ -31,6 +31,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "brushes.h"
 #include "ground.h"
 #include "map.h"
 #include "sections.h"
@@ -58,7 +59,7 @@ uint8_t far_w EWRAM_BSS;
 static bool near_on; // this frame: the map has ground
 #endif
 
-frame_stats stats;
+frame_stats stats EWRAM_BSS;
 bool profile = false;
 COLD static uint32_t no_clock() { return 0; }
 uint32_t (*clock)() = no_clock;
@@ -76,7 +77,7 @@ static uint32_t prof_last;
 
 namespace {
 
-#ifdef MAP_LIMITS // max_faces, max_nodes, max_leaves and max_textures, for a build with its maps in it (the GBA's)
+#ifdef MAP_LIMITS // these, for a build with its maps in it (the GBA's)
 #include MAP_LIMITS
 #else
 // Sized for every Wizard Wars map (the largest, ww_varrock, has 10,174 nodes and 6,616 leaves).
@@ -84,6 +85,9 @@ constexpr int max_faces = 16384;
 constexpr int max_nodes = 10240;
 constexpr int max_leaves = 8192;
 constexpr int max_textures = 1024;
+constexpr int max_links = 1024; // a brush entity in a leaf, or sprites in one
+constexpr int max_pieces = 2048, max_piece_verts = 5120; // of brush entities, cut to their leaves
+constexpr int max_kept = 128, kept_bytes = 8192; // see-through faces in a frame, and their undrawn runs
 #endif
 constexpr int vcache_size = 4096; // transformed vertices, by index modulo this: a power of two
 constexpr int max_gaps = 12; // undrawn runs a scanline can hold
@@ -123,7 +127,7 @@ int cb = 80; // rows below the centre row: vh - cy (not vh / 2 when the horizon 
 // The colormap's rows, by light. The GBA's IWRAM holds the ones most faces are lit by (init), and the
 // few other faces read theirs from the cartridge; elsewhere all of them are together.
 #if defined(__arm__) && !defined(RENDER_LIGHT)
-constexpr int fast_rows = 10;
+constexpr int fast_rows = 5;
 #else
 constexpr int fast_rows = map::light_levels;
 #endif
@@ -177,7 +181,7 @@ uint8_t face_gone[max_faces] EWRAM_BSS;
 #endif
 uint8_t occ_worth[max_nodes / 8] EWRAM_BSS;
 uint8_t occ_wait EWRAM_BSS; // frames left without occlusion tests (box_occluded)
-uint8_t leaf_watch[max_leaves / 8] EWRAM_BSS; // bit l: call leaf_reached when the walk reaches leaf l
+uint8_t leaf_watch[max_leaves / 8] EWRAM_BSS; // bit l: something is linked to leaf l, so call leaf_here when the walk reaches it
 
 // A vertex transformed this frame. A map can have more vertices than the cache has room for
 // (ww_chasm has 15,853), so each slot holds whichever vertex last used it.
@@ -300,6 +304,7 @@ inline int32_t dot_q14(const int32_t * a, const int32_t * b, int shift) {
 // either with one colormap, or with mode_fog, as many as the fog's levels along each span.
 constexpr uint8_t mode_persp = 0, mode_affine = 1, mode_fog = 2;
 constexpr uint8_t mode_sky = 4; // or as the panorama is where it stands
+constexpr uint8_t mode_through = 8; // with either: what is behind shows through (map::face_through)
 
 struct active_face {
 	const map::face * f;
@@ -651,7 +656,7 @@ extern "C" int span_arm(active_face * F, int y, int x0, int x1);
 
 // u and v (Q16 texels) at the ends of a perspective span's nseg segments from x0, n pixels: at
 // x0 + k seg_len, and the last at x0 + n.
-inline void seg_coords(const active_face & F, int y, int x0, int n, int nseg, int32_t * us, int32_t * vs) {
+NOINLINE void seg_coords(const active_face & F, int y, int x0, int n, int nseg, int32_t * us, int32_t * vs) {
 	int32_t q = lin(F.qa, x0, F.qb, y, F.qc);
 	int32_t pu = lin(F.ua, x0, F.ub, y, F.uc);
 	int32_t pv = lin(F.va, x0, F.vb, y, F.vc);
@@ -818,7 +823,12 @@ inline void draw_span_cmap(active_face & F, int y, int x0, int x1, int level) {
 // linear along the span, so from where its fog is the last step's, so is the rest's: mostly that is
 // all of it. In ROM.
 constexpr int fog_step = 2;
+void draw_span_through(const active_face & F, int y, int x0, int x1);
 COLD void draw_span_fog(active_face & F, int y, int x0, int x1) {
+	if (F.mode & mode_through) { // here, so that the hot draw_run has one test less
+		draw_span_through(F, y, x0, x1);
+		return;
+	}
 	int32_t v = lin(F.fa, x0, F.fb, y, F.fc) + (fog_step / 2) * F.fa;
 	int level = fog_level(v);
 	const int last = x0 + ((x1 - x0 - 1) & ~(fog_step - 1)); // the last step's start
@@ -1048,7 +1058,7 @@ NOINLINE void draw_run(active_face & F, int y, int s, int e) {
 		occ_on = !occ_wait;
 	}
 #ifdef RENDER_LIGHT
-	if (F.lm && !(F.mode & mode_fog))
+	if (F.lm && !(F.mode & (mode_fog | mode_through)))
 		draw_span_lit(F, y, s, e);
 	else
 #endif
@@ -1059,7 +1069,7 @@ NOINLINE void draw_run(active_face & F, int y, int s, int e) {
 	else
 		draw_span_fog(F, y, s, e);
 #ifdef RENDER_DEPTH
-	if (depth_on)
+	if (depth_on && !(F.mode & mode_through))
 		write_depth(F, y, s, e);
 #else
 	if (y >= F.near_row)
@@ -1292,17 +1302,122 @@ int first_open_row(int y0, int y1, int x0, int x1) {
 	return y1;
 }
 
+// --- what shows what is behind it -----------------------------------------------------------------
+//
+// A face of a brush entity with holes in it, or mixed with what is behind it (map::face_through), covers nothing. As
+// the walk reaches it, front to back like any other, the runs of it that nothing nearer covers are
+// kept; once all that is behind it is drawn, the kept faces are drawn into their runs, the farthest first.
+
+struct kept_face {
+	uint16_t face;
+	uint16_t at; // in kept_runs: for each row, how many runs, then the start and end of each
+	uint8_t who; // brushes::now.list's
+	uint8_t y0, y1;
+};
+kept_face kept[max_kept] EWRAM_BSS;
+uint8_t kept_runs[kept_bytes] EWRAM_BSS;
+int num_kept EWRAM_BSS, kept_used EWRAM_BSS;
+bool kept_wait EWRAM_BSS; // through_later
+bool keeping EWRAM_BSS; // the walk is on: not yet drawing them
+uint8_t brush_now EWRAM_BSS; // whose faces are being drawn
+const uint8_t * blends EWRAM_BSS;
+
+// For face F, its edges in edge_a and edge_b. While the walk is on, keeps rows [y, ye) of it and is false: not to be
+// drawn yet. After, true.
+COLD bool through_rows(active_face & F, int y, int ye) {
+	if (!keeping) {
+		F.mode = static_cast<uint8_t>((F.mode & ~mode_fog) | mode_through); // the fog of its far end
+#ifndef RENDER_DEPTH
+		F.flat = false;
+		F.near_row = max_rows;
+#endif
+		return true;
+	}
+	if (num_kept == max_kept)
+		return false;
+	uint8_t * p = kept_runs + kept_used;
+	bool any = false;
+	for (int row = y; row < ye; row++) {
+		if (p + 1 + 2 * max_gaps > kept_runs + kept_bytes)
+			return false; // no room: not drawn
+		uint8_t & n = *p++;
+		n = 0;
+		const scanline & L = lines[row];
+		if (L.n == line_full)
+			continue;
+		const int a = edge_a[row] < edge_b[row] ? edge_a[row] : edge_b[row], b = edge_a[row] < edge_b[row] ? edge_b[row] : edge_a[row];
+		for (int i = 0; i < L.n; i++) {
+			const int s = L.s[i] > a ? L.s[i] : a, e = L.e[i] < b ? L.e[i] : b;
+			if (s < e) {
+				*p++ = static_cast<uint8_t>(s);
+				*p++ = static_cast<uint8_t>(e);
+				n++;
+				any = true;
+			}
+		}
+	}
+	if (any) {
+		kept[num_kept++] = { static_cast<uint16_t>(F.f - faces),
+			static_cast<uint16_t>(kept_used), brush_now, static_cast<uint8_t>(y), static_cast<uint8_t>(ye) };
+		kept_used = static_cast<int>(p - kept_runs);
+	}
+	return false;
+}
+
+// n (> 0) pixels of a see-through face from dst: texel hole isn't drawn (256: none is), and with a blend, colours
+// go through it with what is there.
+inline void draw_through_run(pixel * dst, int n, uint32_t uv, uint32_t duv, const uint8_t * tex, const uint8_t * cm, const uint8_t * blend, uint32_t hole) {
+	TEXMASK;
+	do {
+		const uint32_t t = TEXEL(uv);
+		uv += duv;
+		if (t != hole) {
+			uint32_t c = cm[t];
+			if (blend)
+				c = blend[c << 8 | (*dst & 0xFF)];
+			put(*dst, c);
+		}
+		dst++;
+	} while (--n);
+}
+
+NOINLINE void draw_span_through(const active_face & F, int y, int x0, int x1) {
+	const int flags = F.f->flags;
+	const int way = (flags & map::face_blend) >> map::face_blend_shift;
+	const uint8_t * const blend = way ? blends + ((way - 1) << 16) : nullptr;
+	const uint8_t * const cm = cmap_for(F.level, F.f->light);
+	const uint32_t hole = flags & map::face_holes ? 0 : 256;
+	pixel * dst = fb + y * width + x0;
+	const int n = x1 - x0;
+	if (F.mode & mode_affine) {
+		draw_through_run(dst, n, pack_uv(lin(F.au, x0, F.bu, y, F.cu), lin(F.av, x0, F.bv, y, F.cv)), F.duv, F.tex, cm, blend, hole);
+		return;
+	}
+	const int nseg = (n + seg_len - 1) >> SEG_SHIFT;
+	int32_t us[max_width / seg_len + 2], vs[max_width / seg_len + 2];
+	seg_coords(F, y, x0, n, nseg, us, vs);
+	for (int k = 0, left = n; k < nseg; k++, left -= seg_len, dst += seg_len) {
+		const int len = left < seg_len ? left : seg_len;
+		const int32_t du = us[k + 1] - us[k], dv = vs[k + 1] - vs[k];
+		const uint32_t duv = len == seg_len ? pack_step(du >> SEG_SHIFT, dv >> SEG_SHIFT)
+		                                    : pack_step(static_cast<int32_t>((static_cast<int64_t>(du) * inv_len[len]) >> 16),
+		                                          static_cast<int32_t>((static_cast<int64_t>(dv) * inv_len[len]) >> 16));
+		draw_through_run(dst, len, pack_uv(us[k], vs[k]), duv, F.tex, cm, blend, hole);
+	}
+}
+
 // Scratch for draw_face, off the stack: IWRAM's stack is small, and the BSP walk recurses.
 view_pos clipbuf[2][max_poly] EWRAM_BSS;
 
-NOINLINE void draw_face(int fi) { // not inlined: walk recurses
+// Face fi; or with fv, a piece of it: its n vertices.
+NOINLINE void draw_face(int fi, const uint16_t * fv = nullptr, int n = 0) { // not inlined: walk recurses
 	stats.faces_tried++;
 	const map::face & f = faces[fi];
-	int n = f.numverts;
-	if (n > max_poly)
-		n = max_poly;
+	if (!fv) {
+		fv = faceverts + f.firstvert;
+		n = f.numverts;
+	}
 	uint8_t all = 0xFF, any = 0;
-	const uint16_t * fv = faceverts + f.firstvert;
 #ifndef RENDER_DEPTH
 	if (view_vertex(fv[0]).z >> (16 + gone_bits) > face_gone[fi]) // a speck or a hair, by its first vertex's depth
 		return;
@@ -1415,6 +1530,8 @@ NOINLINE void draw_face(int fi) { // not inlined: walk recurses
 	F.flat = xmax - xmin <= flat_size << 16 && ymax - ymin <= flat_size << 16;
 	F.near_row = near_on ? ground::reach(zmax) : max_rows;
 #endif
+	if ((f.flags & map::face_through) && !through_rows(F, y, ye))
+		return;
 	cover_rows(F, y, ye);
 	TICK(prof_cover);
 }
@@ -1511,8 +1628,7 @@ COLD void set_box_planes(const int32_t (&frustum)[5][3]) {
 // Test the box (mins, then maxs) against the frustum's planes in mask (bit k: plane k; 4 is the
 // far plane). Returns -1 if it is wholly outside one of them, else mask without the planes it is
 // wholly inside: those need no test for anything inside the box.
-int box_culled(const int16_t * box_at, int mask) {
-	const box_plane * b = box_planes;
+int box_culled(const box_plane * b, const int16_t * box_at, int mask) {
 	// Out of the cartridge once: each plane reads every side.
 	const int32_t box[6] = { box_at[0], box_at[1], box_at[2], box_at[3], box_at[4], box_at[5] };
 	for (int k = 0; mask >> k; k++, b++) {
@@ -1535,7 +1651,7 @@ int box_culled(const int16_t * box_at, int mask) {
 // When a frame's tests find nothing hidden, the next occ_rest frames make none.
 constexpr int occ_rest = 7, occ_enough = 4;
 uint8_t occ_tests EWRAM_BSS;
-NOINLINE bool box_occluded(const int16_t * mins, const int16_t * maxs) {
+bool box_occluded(const int16_t * mins, const int16_t * maxs) {
 	occ_tests++;
 
 	int32_t c[3], e[3];
@@ -1576,6 +1692,455 @@ NOINLINE bool box_occluded(const int16_t * mins, const int16_t * maxs) {
 	return first_open_row(y0, y1, x0, x1) == y1;
 }
 
+// --- brush entities ------------------------------------------------------------------------------
+//
+// GoldSrc's way (R_DrawSolidClippedSubmodelPolygons), for all of them, moving or not: an entity is linked to the
+// leaves its box is in, and when the walk reaches one of those, the part of it in that leaf is
+// drawn, before anything farther. The part is what is left of its faces, cut by the planes of the tree that part its box
+// between the leaves; most are in one leaf, and nothing is cut. Cutting is slow, so it is done as an entity is linked, and
+// the pieces are kept until it moves. Its own faces go front to back by its own part of the tree. It
+// is drawn moved by moving the camera the other way: nothing below has to know.
+
+struct link {
+	uint16_t leaf, next;
+	uint16_t first, count; // its pieces in the leaf, from its entity's first
+	uint8_t who; // brushes::now.list's, or the sprites
+};
+constexpr uint8_t sprites_here = 255;
+constexpr uint16_t no_link = 0xFFFF;
+constexpr int link_buckets = 64;
+link links[max_links] EWRAM_BSS;
+uint16_t link_at[link_buckets] EWRAM_BSS, free_link EWRAM_BSS;
+const brushes::one * brush_next EWRAM_BSS; // the entity drawn next in the leaf the walk is at
+
+struct piece {
+	uint16_t face;
+	uint16_t at; // its first vertex, from its entity's first
+	uint8_t n; // its vertices; or all_of_it, the face's own; or to_cut, there was no room for them
+};
+constexpr uint8_t all_of_it = 0, to_cut = 255;
+piece pieces[max_pieces] EWRAM_BSS;
+int32_t piece_verts[max_piece_verts][3] EWRAM_BSS;
+int num_pieces EWRAM_BSS, num_piece_verts EWRAM_BSS;
+struct brush_state {
+	int16_t top; // the node that first parts its box, or -1: it is in one leaf
+	uint16_t piece, num_pieces, vert, num_verts; // its own of those
+};
+brush_state brush_of[brushes::max] EWRAM_BSS;
+
+COLD void clear_links() {
+	for (uint16_t & b : link_at)
+		b = no_link;
+	for (int i = 0; i < max_links; i++)
+		links[i].next = static_cast<uint16_t>(i + 1 < max_links ? i + 1 : no_link);
+	free_link = 0;
+	num_pieces = num_piece_verts = 0;
+	memset(brush_of, 0, sizeof brush_of);
+	memset(leaf_watch, 0, sizeof leaf_watch);
+}
+
+// A link of who's to leaf l, or null: there is one, or no room.
+COLD link * add_link(int l, uint8_t who) {
+	uint16_t & head = link_at[l % link_buckets];
+	for (int k = head; k != no_link; k = links[k].next)
+		if (links[k].leaf == l && links[k].who == who)
+			return nullptr;
+	const uint16_t k = free_link;
+	if (k == no_link)
+		return nullptr;
+	free_link = links[k].next;
+	links[k] = { static_cast<uint16_t>(l), head, 0, 0, who };
+	head = k;
+	leaf_watch[l >> 3] |= static_cast<uint8_t>(1 << (l & 7));
+	return &links[k];
+}
+
+// who's link to leaf l, or if l is below 0, to every leaf it has one to.
+COLD void drop_links(int l, uint8_t who) {
+	for (int b = l < 0 ? 0 : l % link_buckets, end = l < 0 ? link_buckets : b + 1; b < end; b++)
+		for (uint16_t * at = &link_at[b]; *at != no_link;) {
+			const uint16_t k = *at;
+			if (links[k].who != who || (l >= 0 && links[k].leaf != l)) {
+				at = &links[k].next;
+				continue;
+			}
+			const int from = links[k].leaf;
+			*at = links[k].next;
+			links[k].next = free_link;
+			free_link = k;
+			bool more = false;
+			for (int i = link_at[b]; i != no_link && !more; i = links[i].next)
+				more = links[i].leaf == from;
+			if (!more)
+				leaf_watch[from >> 3] &= static_cast<uint8_t>(~(1 << (from & 7)));
+		}
+}
+
+// Which side of plane p entity b's box is on, 0 in front, or 2: both.
+COLD int sides_of(const map::plane & p, const brushes::one & b) {
+	int64_t in = 0, out = 0; // its corners farthest in front and behind, Q30
+	for (int i = 0; i < 3; i++) {
+		in += static_cast<int64_t>(p.n[i]) * (p.n[i] > 0 ? b.maxs[i] : b.mins[i]);
+		out += static_cast<int64_t>(p.n[i]) * (p.n[i] > 0 ? b.mins[i] : b.maxs[i]);
+	}
+	const int64_t d = static_cast<int64_t>(p.dist) << 14, slack = 1 << 27; // an eighth of a unit
+	return out - d >= -slack ? 0 : in - d <= slack ? 1 : 2;
+}
+
+// The planes that cut an entity to a leaf, where it has not moved: what is in front of each (n.p >= d) stays. And the
+// same as box_culled takes them.
+struct cut_plane {
+	int32_t n[3], d; // Q30, Q16
+	int8_t axis; // n is 1 along it, or if turned -1; below 0: along none
+	bool turned;
+};
+constexpr int max_cuts = 16;
+cut_plane cuts[max_cuts] EWRAM_BSS;
+box_plane cut_boxes[max_cuts] EWRAM_BSS;
+
+// Into cuts, those of entity who in leaf l; how many.
+COLD int find_cuts(int who, int l) {
+	const brushes::one & b = brushes::now.list[who];
+	const int top = brush_of[who].top;
+	int n = 0;
+	if (top < 0)
+		return 0;
+	for (int below = ~l, p = static_cast<uint16_t>(leaves[l].parent); n < max_cuts; below = p, p = nodes[p].parent) {
+		const map::plane & pl = planes[nodes[p].plane];
+		if (sides_of(pl, b) == 2) {
+			const int way = nodes[p].children[1] == below ? -1 : 1;
+			cut_plane & c = cuts[n];
+			box_plane & x = cut_boxes[n++];
+			c.axis = -1;
+			c.turned = way < 0;
+			for (int i = 0; i < 3; i++) {
+				if (pl.n[i] == 1 << 30)
+					c.axis = static_cast<int8_t>(i);
+				c.n[i] = way * pl.n[i];
+				x.n[i] = c.n[i] >> 16;
+				x.far[i] = static_cast<uint8_t>(c.n[i] > 0 ? 3 + i : i);
+				x.near[i] = static_cast<uint8_t>(c.n[i] > 0 ? i : 3 + i);
+			}
+			c.d = way * pl.dist - dot_q14(c.n, b.at, 30);
+			x.d = -(c.d >> 2);
+		}
+		if (p == top)
+			break;
+	}
+	return n;
+}
+
+// Face fi cut by the planes of cuts in mask: how many vertices are left, in cut_poly[cut_in]; all_of_it if none of them cuts it;
+// or -1, nothing is.
+constexpr int max_face_verts = max_poly - 6; // the converter's MAX_FACE_VERTS
+int32_t cut_poly[2][max_face_verts + max_cuts][3] EWRAM_BSS;
+int cut_in EWRAM_BSS;
+COLD int cut_face(int fi, int mask) {
+	const map::face & f = faces[fi];
+	int n = f.numverts;
+	bool any = false;
+	cut_in = 0;
+	for (int k = 0; k < n; k++)
+		for (int i = 0; i < 3; i++)
+			cut_poly[0][k][i] = verts[3 * faceverts[f.firstvert + k] + i];
+	for (int c = 0; mask >> c; c++) {
+		if (!(mask >> c & 1))
+			continue;
+		const cut_plane & pl = cuts[c];
+		const int32_t(*const from)[3] = cut_poly[cut_in];
+		int32_t d[max_face_verts + max_cuts];
+		int out = 0;
+		for (int k = 0; k < n; k++) {
+			d[k] = pl.axis < 0 ? dot_q14(pl.n, from[k], 30) - pl.d : (pl.turned ? -from[k][pl.axis] : from[k][pl.axis]) - pl.d;
+			out += d[k] < 0;
+		}
+		if (!out)
+			continue;
+		if (out == n)
+			return -1;
+		any = true;
+		int32_t(*const to)[3] = cut_poly[cut_in ^= 1];
+		int m = 0;
+		for (int k = 0; k < n; k++) {
+			const int j = k + 1 == n ? 0 : k + 1;
+			if (d[k] >= 0) {
+				for (int i = 0; i < 3; i++)
+					to[m][i] = from[k][i];
+				m++;
+			}
+			if ((d[k] >= 0) != (d[j] >= 0)) {
+				// From the end in front, so that both sides of the cut have the same point.
+				const int near = d[k] < 0 ? j : k, far = d[k] < 0 ? k : j;
+				uint32_t num = static_cast<uint32_t>(d[near]), den = num + static_cast<uint32_t>(-d[far]);
+				while (den >> 16) {
+					den >>= 1;
+					num >>= 1;
+				}
+				const int32_t t = den ? static_cast<int32_t>((num << 15) / den) : 0;
+				for (int i = 0; i < 3; i++)
+					to[m][i] = from[near][i] + static_cast<int32_t>((static_cast<int64_t>(from[far][i] - from[near][i]) * t) >> 15);
+				m++;
+			}
+		}
+		n = m;
+		if (n < 3)
+			return -1;
+	}
+	return any ? n : all_of_it;
+}
+
+// n vertices at at, a piece of face fi: drawn as vertices 0 on, which are no other's this frame before or after.
+constexpr uint16_t in_order[max_face_verts] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+static_assert(max_face_verts == 11);
+COLD void draw_piece(int fi, const int32_t (*at)[3], int n) {
+	const int32_t * const all = verts;
+	verts = at[0];
+	for (int k = 0; k < n; k++)
+		vcache[k].frame = 0;
+	draw_face(fi, in_order, n);
+	for (int k = 0; k < n; k++)
+		vcache[k].frame = 0;
+	verts = all;
+}
+
+// A convex polygon of n vertices as a fan of as many of max_face_verts as it takes: calls each(its vertices, how many).
+template <class Each> void in_fans(const int32_t (*poly)[3], int n, Each each) {
+	if (n <= max_face_verts) {
+		each(poly, n);
+		return;
+	}
+	int32_t fan[max_face_verts][3];
+	for (int first = 1; first + 1 < n; first += max_face_verts - 2) {
+		const int count = n - first < max_face_verts - 1 ? n - first : max_face_verts - 1;
+		memcpy(fan[0], poly[0], sizeof fan[0]);
+		memcpy(fan[1], poly[first], count * sizeof fan[0]);
+		each(fan, count + 1);
+	}
+}
+
+// The pieces of entity who in leaf l, which link k is to, after the others of its: in the order of their faces.
+COLD void add_pieces(int who, int l, link & k) {
+	const brushes::one & b = brushes::now.list[who];
+	brush_state & s = brush_of[who];
+	const int num_cuts = find_cuts(who, l);
+	k.first = s.num_pieces;
+	const auto add = [&](int fi, const int32_t(*poly)[3], int n) {
+		if (num_pieces == max_pieces) {
+			brushes::now.left_out++;
+			return;
+		}
+		piece & p = pieces[num_pieces++];
+		s.num_pieces++;
+		p = { static_cast<uint16_t>(fi), s.num_verts, static_cast<uint8_t>(n) };
+		if (!poly)
+			return;
+		if (num_piece_verts + n > max_piece_verts) {
+			p.n = to_cut;
+			return;
+		}
+		memcpy(piece_verts[num_piece_verts], poly, n * sizeof piece_verts[0]);
+		num_piece_verts += n;
+		s.num_verts = static_cast<uint16_t>(s.num_verts + n);
+	};
+	// Down its part of the tree, leaving out what is wholly cut off. The nodes are numbered from the root down, the first child's before
+	// the second's, and so are their faces.
+	const int root = b.shape->node, last = nodes[root].firstface + b.shape->faces;
+	for (int n = root; n < num_nodes && nodes[n].firstface < last; n++) {
+		const map::node & nd = nodes[n];
+		if (!nd.numfaces)
+			continue;
+		const int mask = num_cuts ? box_culled(cut_boxes, nd.mins, (1 << num_cuts) - 1) : 0;
+		if (mask < 0)
+			continue;
+		for (int fi = nd.firstface; fi < nd.firstface + nd.numfaces; fi++) {
+			const int left = mask ? cut_face(fi, mask) : all_of_it;
+			if (left == all_of_it)
+				add(fi, nullptr, all_of_it);
+			else if (left > 0)
+				in_fans(cut_poly[cut_in], left, [&](const int32_t(*poly)[3], int m) { add(fi, poly, m); });
+		}
+	}
+	k.count = static_cast<uint16_t>(s.num_pieces - k.first);
+}
+
+COLD void link_under(int n, int who) {
+	const brushes::one & b = brushes::now.list[who];
+	while (n >= 0) {
+		const map::node & nd = nodes[n];
+		const int side = sides_of(planes[nd.plane], b);
+		if (side == 2) {
+			if (brush_of[who].top < 0)
+				brush_of[who].top = static_cast<int16_t>(n);
+			link_under(nd.children[0], who);
+		}
+		n = nd.children[side ? 1 : 0];
+	}
+	if (!~n) // in the solid
+		return;
+	if (link * k = add_link(~n, static_cast<uint8_t>(who)))
+		add_pieces(who, ~n, *k);
+	else
+		brushes::now.left_out++;
+}
+
+// Those that have moved, or are new, linked where they are now, their pieces after everyone else's: so that what keeps
+// moving is last, and leaves little to close up over.
+COLD void link_moved() {
+	for (int i = 0; i < brushes::now.count; i++) {
+		brushes::one & b = brushes::now.list[i];
+		if (!b.moved || !b.shape->faces) // hidden or not: it can be shown at any time
+			continue;
+		b.moved = false;
+		brush_state & s = brush_of[i];
+		if (s.num_pieces) {
+			drop_links(-1, static_cast<uint8_t>(i));
+			const int piece_end = s.piece + s.num_pieces, vert_end = s.vert + s.num_verts;
+			memmove(pieces + s.piece, pieces + piece_end, (num_pieces - piece_end) * sizeof pieces[0]);
+			memmove(piece_verts + s.vert, piece_verts + vert_end, (num_piece_verts - vert_end) * sizeof piece_verts[0]);
+			num_pieces -= s.num_pieces;
+			num_piece_verts -= s.num_verts;
+			for (brush_state & o : brush_of)
+				if (o.piece > s.piece) {
+					o.piece = static_cast<uint16_t>(o.piece - s.num_pieces);
+					o.vert = static_cast<uint16_t>(o.vert - s.num_verts);
+				}
+		}
+		s = { -1, static_cast<uint16_t>(num_pieces), 0, static_cast<uint16_t>(num_piece_verts), 0 };
+		link_under(0, i);
+	}
+}
+
+// The camera from where it is to where it is from an entity moved to at, or (way -1) back.
+COLD void stand_off(const int32_t at[3], int way) {
+	if (!(at[0] | at[1] | at[2]))
+		return;
+	for (int i = 0; i < 3; i++)
+		cam[i] -= way * at[i];
+	cam_view[0] = dot_q14(cam, cR, 14);
+	cam_view[1] = dot_q14(cam, cD, 14);
+	cam_view[2] = dot_q14(cam, cF, 14);
+}
+
+// Entity who's part in the leaf that k links it to, front to back.
+constexpr int model_depth = 64; // convert.py's MAX_MODEL_DEPTH
+struct model_step {
+	int16_t far; // the child on the far side
+	uint16_t own, own_end; // the node's own pieces that face the camera
+	uint16_t far_from, far_end; // and those under far
+};
+model_step model_steps[model_depth] EWRAM_BSS;
+COLD void draw_brush(const link & k) {
+	const brushes::one & b = brushes::now.list[k.who];
+	const brush_state & s = brush_of[k.who];
+	const piece * const mine = pieces + s.piece;
+	brush_now = k.who;
+	stand_off(b.at, 1);
+	const auto draw = [&](const piece & p) {
+		if (p.n == all_of_it)
+			draw_face(p.face);
+		else if (p.n != to_cut)
+			draw_piece(p.face, piece_verts + s.vert + p.at, p.n);
+		else {
+			const int left = cut_face(p.face, (1 << find_cuts(k.who, k.leaf)) - 1);
+			if (left > 0)
+				in_fans(cut_poly[cut_in], left, [&](const int32_t(*poly)[3], int m) { draw_piece(p.face, poly, m); });
+		}
+	};
+	int n = b.shape->node, from = k.first, end = k.first + k.count, depth = 0;
+	if (b.shape->convex)
+		for (n = -1; from < end && lines_left > 0; from++) {
+			const map::face & f = faces[mine[from].face];
+			if (side_of(planes[f.plane], cam) == f.side)
+				draw(mine[from]);
+		}
+	for (;;) {
+		while (from < end && n >= 0 && depth < model_depth) {
+			const map::node & nd = nodes[n];
+			const int side = side_of(planes[nd.plane], cam);
+			// Its own, then those under its first child, then its second.
+			int own_end = from;
+			while (own_end < end && mine[own_end].face < nd.firstface + nd.numfaces)
+				own_end++;
+			int second = end;
+			if (nd.children[1] >= 0)
+				for (const int first = nodes[nd.children[1]].firstface; second > own_end && mine[second - 1].face >= first;)
+					second--;
+			model_step & at = model_steps[depth++];
+			at = { nd.children[side ^ 1], static_cast<uint16_t>(from), static_cast<uint16_t>(own_end),
+				static_cast<uint16_t>(side ? own_end : second), static_cast<uint16_t>(side ? second : end) };
+			while (at.own < own_end && faces[mine[at.own].face].side != side)
+				at.own++;
+			from = side ? second : own_end;
+			end = side ? end : second;
+			n = nd.children[side];
+		}
+		if (!depth || lines_left <= 0)
+			break;
+		const model_step & at = model_steps[--depth];
+		const int side = at.own < at.own_end ? faces[mine[at.own].face].side : 0;
+		for (int i = at.own; i < at.own_end; i++) {
+			const piece & p = mine[i];
+			if (faces[p.face].side == side)
+				draw(p);
+		}
+		n = at.far;
+		from = at.far_from;
+		end = at.far_end;
+	}
+	stand_off(b.at, -1);
+}
+
+COLD bool drawn_before(const brushes::one & a, const brushes::one & b) {
+	const int32_t eye[3] = { cam[0] >> 16, cam[1] >> 16, cam[2] >> 16 };
+	int32_t box[4][3];
+	for (int i = 0; i < 3; i++) {
+		box[0][i] = a.mins[i];
+		box[1][i] = a.maxs[i];
+		box[2][i] = b.mins[i];
+		box[3][i] = b.maxs[i];
+	}
+	return brushes::before(eye, box[0], box[1], box[2], box[3]);
+}
+
+// The walk is at leaf l, which something is linked to: the entities in it, nearest first, and the sprites.
+COLD void leaf_here(int l) {
+	constexpr int most = 16;
+	constexpr int worth_a_test = 5; // faces, for box_occluded
+	const link * here[most];
+	int n = 0;
+	bool sprites = false;
+	const uint8_t tests = occ_tests; // these don't count toward the walk's own
+	for (int k = link_at[l % link_buckets]; k != no_link; k = links[k].next) {
+		if (links[k].leaf != l)
+			continue;
+		const uint8_t who = links[k].who;
+		if (who == sprites_here) {
+			sprites = leaf_reached != nullptr;
+			continue;
+		}
+		const brushes::one & b = brushes::now.list[who];
+		if (b.shown && links[k].count && n < most && box_culled(box_planes, b.mins, 31) >= 0 &&
+		    !(b.shape->faces >= worth_a_test && box_occluded(b.mins, b.maxs)))
+			here[n++] = &links[k];
+	}
+	occ_tests = tests;
+	while (n && lines_left > 0) {
+		int first = 0; // one that no other hides
+		for (int k = 1; k < n; k++)
+			if (!drawn_before(brushes::now.list[here[first]->who], brushes::now.list[here[k]->who]) &&
+			    drawn_before(brushes::now.list[here[k]->who], brushes::now.list[here[first]->who]))
+				first = k;
+		brush_next = &brushes::now.list[here[first]->who];
+		if (sprites)
+			leaf_reached(l);
+		draw_brush(*here[first]);
+		here[first] = here[--n];
+	}
+	brush_next = nullptr;
+	if (sprites)
+		leaf_reached(l);
+}
+
 // A leaf with this many faces or fewer is not tested against the view: testing it costs more.
 constexpr int few_marks = 3;
 void walk(int n, int planes_left) {
@@ -1586,18 +2151,18 @@ void walk(int n, int planes_left) {
 		if (leaf_frame[l] != vis_frame)
 			return;
 		const map::leaf & lf = leaves[l];
-		if (planes_left && lf.nummarks > few_marks && box_culled(lf.mins, planes_left) < 0)
+		if (planes_left && lf.nummarks > few_marks && box_culled(box_planes, lf.mins, planes_left) < 0)
 			return;
 		for (int i = 0; i < lf.nummarks; i++)
 			face_frame[marks[lf.firstmark + i]] = frame;
 		if (leaf_watch[l >> 3] & (1 << (l & 7)))
-			leaf_reached(l);
+			leaf_here(l);
 		return;
 	}
 	if (node_frame[n] != vis_frame)
 		return;
 	const map::node & nd = nodes[n];
-	if (planes_left && (planes_left = box_culled(nd.mins, planes_left)) < 0)
+	if (planes_left && (planes_left = box_culled(box_planes, nd.mins, planes_left)) < 0)
 		return;
 	if (occ_on && (occ_worth[n >> 3] & (1 << (n & 7))) && box_occluded(nd.mins, nd.maxs)) {
 		stats.nodes_occluded++;
@@ -1760,6 +2325,10 @@ COLD bool init(const uint8_t * blob, uint8_t * tex_ram, uint32_t tex_ram_size) {
 	find_flat_texels(static_cast<int>(hdr->sec[map::sec_textures].count));
 	find_gone_depths();
 #endif
+	blends = section<uint8_t>(blob, map::sec_blends);
+	brushes::find(blob);
+	clear_links();
+	num_kept = 0;
 	vis_leaf = -1;
 	vis_frame = 255; // the first marking clears the last map's
 	memset(occ_worth, 0, sizeof(occ_worth));
@@ -1825,11 +2394,46 @@ COLD const uint8_t * sky_row(int y) { return panorama ? panorama_row(y) : flat_s
 COLD const uint8_t * sky_columns() { return sky_col; }
 COLD int point_leaf(const int32_t pos[3]) { return leaf_at(pos); }
 COLD void watch_leaf(int l, bool on) {
-	if (l > 0 && l < max_leaves) {
-		if (on)
-			leaf_watch[l >> 3] |= static_cast<uint8_t>(1 << (l & 7));
-		else
-			leaf_watch[l >> 3] &= static_cast<uint8_t>(~(1 << (l & 7)));
+	if (l <= 0 || l >= max_leaves)
+		return;
+	if (on)
+		add_link(l, sprites_here);
+	else
+		drop_links(l, sprites_here);
+}
+COLD bool reached(const int32_t pos[3]) {
+	if (!brush_next)
+		return true;
+	int32_t eye[3], at[3], lo[3], hi[3];
+	for (int i = 0; i < 3; i++) {
+		eye[i] = cam[i] >> 16;
+		at[i] = pos[i] >> 16;
+		lo[i] = brush_next->mins[i];
+		hi[i] = brush_next->maxs[i];
+	}
+	return !brushes::before(eye, lo, hi, at, at);
+}
+COLD void through_later(bool on) { kept_wait = on; }
+COLD int through_count() { return num_kept; }
+COLD void draw_through(int left) {
+	while (num_kept > left) {
+		const kept_face & k = kept[--num_kept];
+		const uint8_t * p = kept_runs + k.at;
+		for (int y = k.y0; y < k.y1; y++) {
+			scanline & L = lines[y];
+			const int n = *p++;
+			L.n = static_cast<uint8_t>(n ? n : line_full);
+			for (int i = 0; i < n; i++) {
+				L.s[i] = *p++;
+				L.e[i] = *p++;
+			}
+		}
+		const brushes::one & b = brushes::now.list[k.who];
+		stand_off(b.at, 1);
+		draw_face(k.face);
+		stand_off(b.at, -1);
+		for (int y = k.y0; y < k.y1; y++)
+			lines[y].n = line_full;
 	}
 }
 // In IWRAM, as the walk is.
@@ -1989,6 +2593,9 @@ COLD void render(pixel * target) {
 	near_face.f = nullptr;
 	far_w = 255;
 #endif
+	link_moved();
+	num_kept = kept_used = 0;
+	keeping = true;
 	open_lines();
 	occ_on = false;
 	occ_tests = 0;
@@ -2013,6 +2620,12 @@ COLD void render(pixel * target) {
 		paint_sky(sky_rows, top);
 		stats.ground_cycles = clock() - t0;
 	}
+	keeping = false;
+	if (num_kept) // draw_through opens the rows of each
+		for (int y = 0; y < vh; y++)
+			lines[y].n = line_full;
+	if (!kept_wait)
+		draw_through(0);
 	TICK(prof_ground);
 }
 

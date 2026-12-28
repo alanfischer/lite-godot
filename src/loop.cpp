@@ -153,8 +153,10 @@ void tick(uint32_t k, uint32_t pressed) {
 	memcpy(flown_before, cam.pos, sizeof flown_before);
 	if (pressed & act_fly)
 		set_flying(!flying_now);
-	if (still_now && !flying_now)
-		tick_held = tick_pressed = k = pressed = 0;
+	if (still_now && !flying_now) {
+		tick_held = k = 0;
+		tick_pressed = pressed &= act_menu;
+	}
 	if ((pressed & act_attack) && !flying_now)
 		app::attack();
 	look(k, walk::tick_us);
