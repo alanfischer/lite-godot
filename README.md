@@ -35,8 +35,8 @@ and passes its `$(AXES)` to every compile. The game gives:
 - **`app.h`'s functions**: a tick of the game's things, the player's attack, the frame's sprites, what is
   being said, and a screen in place of the world.
 - **`platform.h`'s functions**, for each machine: the screen, the keys, the clock, where assets are.
-- **Its maps**, through `tools/convert.py` and `tools/convert_hulls.py`. `--things rules.json` says which of
-  a map's entities are the game's, and it reads them with `map::things`.
+- **Its maps**, through `tools/convert.py` and `tools/convert_hulls.py`. Every entity comes over
+  with all its keys, and the game makes what it wants of them (`map::entities`).
 - **Its sprites**, sheets rendered in Godot, through `tools/sprites.py`. `--anims` lists the animations
   the game knows, in the order of its own numbers for them.
 
@@ -54,7 +54,7 @@ x, y, z become -x, z, y, as in goldsrc-godot, still in map units, 40 to the metr
 headers default to a BSP's z up, so they are built with `HOPBSP_UP=1` and `PMOVE_UP=1` (`lite.mk`).
 
 The map is its fixed geometry: brush entities (doors, ladders, glass) are neither drawn nor walked on
-yet.
+yet, though the game has their entities.
 
 What only a machine has isn't here either: its start-up, screen, keys and sound, and the GBA's ARM
 loops for spans and ground (`span_arm.s`, `ground_arm.s`), which its build needs beside
@@ -84,7 +84,7 @@ loops for spans and ground (`span_arm.s`, `ground_arm.s`), which its build needs
 | `src/resources.h` | the resource pack: assets kept beside a build rather than in it (a file beside the calculator's add-in): sprite sheets and pictures |
 | `tools/gdsub.py` | a subset of GDScript to C++ (below) |
 | `src/host_file.h` | reading a file on the PC |
-| `tools/convert.py`, `ground.py` | BSP + WAD (and a terrain mesh) to the map blob, with its things, `--big-endian` and `--lightmaps` for the calculator |
+| `tools/convert.py`, `ground.py` | BSP + WAD (and a terrain mesh) to the map blob, with all its entities, `--big-endian` and `--lightmaps` for the calculator |
 | `tools/sprites.py` | sprite sheets to sprite data, 15 colours a sheet: `--big-endian` for the calculator |
 | `tools/image.py` | a picture to 16 colours for the resource pack, `--big-endian` for the calculator |
 | `tools/resources.py` | blobs into a resource pack, `--big-endian` for the calculator |

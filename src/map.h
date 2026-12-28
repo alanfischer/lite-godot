@@ -2,6 +2,7 @@
 // Everything in it is in Godot's axes (x, y up, z: the BSP's -x, z, y), in map units.
 #pragma once
 #include <stdint.h>
+#include <string.h>
 
 namespace map {
 
@@ -22,13 +23,13 @@ enum section_id {
 	sec_fog, // count 1 with fog, else 0
 	sec_fogmaps, // count: fog levels
 	sec_ground, // count 1 with ground (a terrain's heightfield), else 0
-	sec_things, // count: the map's things (what a game puts on it)
+	sec_entities, // count: the map's entities, then their keys and strings
 	sec_lights, // count: faces, each a light_map (with convert.py --lightmaps), else 0
 	sec_count
 };
 
 constexpr uint32_t blob_magic = 0x31424157; // 'WAB1'
-constexpr uint32_t blob_version = 9;
+constexpr uint32_t blob_version = 10;
 constexpr int light_levels = 32;
 
 struct section {
@@ -158,21 +159,51 @@ inline const ground * ground_of(const uint8_t * blob) {
 	return h->sec[sec_ground].count ? reinterpret_cast<const ground *>(blob + h->sec[sec_ground].offset) : nullptr;
 }
 
-// A thing the map places: one of its entities, by the game's own rules (convert.py --things says
-// which classes, and what their name and body are).
-struct thing {
-	char kind[12]; // its classname's last word, capitalised, ended by a zero: "Soldier", "Torch"
-	char name[12]; // which one it is, ended by a zero ("" if it has none): its targetname, say
-	int16_t body; // a number of the game's: its skin, its type, its place in a row
-	int16_t yaw; // the way it faces, 1024 to a turn
-	int32_t pos[3]; // Q16 map units: its origin
+// One of the map's entities, every one it has, with every key as the map's maker wrote it, for the
+// game to make of what it will: read them as the map loads, since a key is looked up by its name.
+// Where it stands, the way it faces and its piece of the map are worked out already.
+struct entity {
+	int32_t pos[3]; // Q16 map units: its "origin", 0 without one (most brush entities)
+	int16_t yaw; // the way it faces, 1024 to a turn: its "angles" or "angle"
+	int16_t model; // the BSP model that is its shape ("model" "*3"), 0 the world itself, -1 none
+	uint32_t keys, strings; // from here to its key_values, and to the strings all entities share
+	uint16_t num_keys, pad;
+
+	// The value of key, or other if it has none. Vectors ("angles", "rendercolor") are as written: in
+	// the BSP's axes, in degrees.
+	const char * get(const char * key, const char * other = "") const {
+		const uint8_t * here = reinterpret_cast<const uint8_t *>(this);
+		const key_value * kv = reinterpret_cast<const key_value *>(here + keys);
+		const char * text = reinterpret_cast<const char *>(here + strings);
+		for (int i = 0; i < num_keys; i++)
+			if (strcmp(text + kv[i].key, key) == 0)
+				return text + kv[i].value;
+		return other;
+	}
+	// The same as a whole number, what is after a point dropped; other if it isn't one.
+	int32_t number(const char * key, int32_t other = 0) const {
+		const char * s = get(key);
+		const bool minus = *s == '-';
+		s += minus;
+		if (*s < '0' || *s > '9')
+			return other;
+		int32_t n = 0;
+		for (; *s >= '0' && *s <= '9' && n < 100000000; s++)
+			n = n * 10 + (*s - '0');
+		return minus ? -n : n;
+	}
+	bool is(const char * classname) const { return strcmp(get("classname"), classname) == 0; }
+
+	struct key_value {
+		uint16_t key, value; // from the start of the strings, each ended by a zero
+	};
 };
 
-// A blob's things, count of them.
-inline const thing * things(const uint8_t * blob, int & count) {
+// A blob's entities, count of them, in the map's order (the world itself, "worldspawn", first).
+inline const entity * entities(const uint8_t * blob, int & count) {
 	const header * h = reinterpret_cast<const header *>(blob);
-	count = static_cast<int>(h->sec[sec_things].count);
-	return reinterpret_cast<const thing *>(blob + h->sec[sec_things].offset);
+	count = static_cast<int>(h->sec[sec_entities].count);
+	return reinterpret_cast<const entity *>(blob + h->sec[sec_entities].offset);
 }
 
 static_assert(sizeof(plane) == 16, "");
@@ -181,7 +212,7 @@ static_assert(sizeof(leaf) == 24, "");
 static_assert(sizeof(face) == 44, "");
 static_assert(sizeof(texture) == 12, "");
 static_assert(sizeof(camera) == 16, "");
-static_assert(sizeof(thing) == 40, "");
+static_assert(sizeof(entity) == 28, "");
 static_assert(sizeof(ground_hull) == 44, "");
 
 } // namespace map
