@@ -1,6 +1,7 @@
-/* GBA memory map. IWRAM (32 KB, 32-bit, no wait states) is the renderer's: its hot code (render.o
-   and hull_walk.o, ARM, and every .iwram section) and the variables of render.o and ground.o that they don't put in
-   EWRAM themselves. Every other variable (the game's, the walk's, the sprites', the libraries')
+/* GBA memory map. IWRAM (32 KB, 32-bit, no wait states) is the renderer's: its hot code (render.o, ARM,
+   and every .iwram section) and the variables of render.o and ground.o that they don't put in
+   EWRAM themselves. Its first part takes turns: the physics has it while nothing is drawn (physics.ld).
+   Every other variable (the game's, the walk's, the sprites', the libraries')
    goes to EWRAM (256 KB, 16-bit), and the rest of the code and data stays in the cartridge. */
 OUTPUT_FORMAT("elf32-littlearm")
 OUTPUT_ARCH(arm)
@@ -13,6 +14,24 @@ MEMORY {
 }
 
 SECTIONS {
+    /* The first part of IWRAM holds one of two things (render.cpp's swap_in): .iwram_draw, the renderer's
+       code and rows, inside renderer::render() and draw_through(); .iwram_physics, the traces the player
+       and the creatures move and see by, everywhere else. Neither may call the other. */
+    OVERLAY 0x03000000 : NOCROSSREFS AT (__swap_lma) {
+        .iwram_draw {
+            *(.iwram_rows) /* first: what the physics leaves here needs no putting back */
+            __draw_code_start = .;
+            *(.iwram.span_arm .iwram.face_arm .iwram.texture_arm .iwram.walk_arm .iwram_draw)
+            . = ALIGN(4);
+            __draw_code_end = .;
+        }
+        .iwram_physics {
+            __iwram_physics_start = .;
+            INCLUDE physics.ld
+            . = ALIGN(4);
+            __iwram_physics_end = .;
+        }
+    } > iwram
     .text : {
         KEEP(*(.crt0))
         *(.rom_text .rom_text.*)
@@ -29,12 +48,12 @@ SECTIONS {
         __init_array_end = .;
     } > rom
     . = ALIGN(4);
-    __iwram_lma = .;
+    __swap_lma = .;
+    __iwram_lma = __swap_lma + SIZEOF(.iwram_draw) + SIZEOF(.iwram_physics);
 
     .iwram : AT(__iwram_lma) {
         __iwram_start = .;
         *render.o(.text .text.*)
-        *hull_walk.o(.text .text.*)
         *(.iwram .iwram.* .iwram_data)
         *render.o(.data .data.*)
         *ground.o(.data .data.*)

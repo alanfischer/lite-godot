@@ -48,7 +48,10 @@ ARCH     := -mcpu=arm7tdmi -mtune=arm7tdmi -mthumb-interwork
 CXXFLAGS := $(ARCH) -O2 -g -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics \
             -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter \
             -include $(NG)/fixed16_gba.h -DHOP_FIXED16_DIV_RAW=gba_div16 $(INC)
-LDFLAGS  := $(ARCH) -mthumb -nostartfiles -T $(NG)/gba.ld -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
+CXXFLAGS += $(if $(CART_TIMING),-DCART_TIMING=$(CART_TIMING)) # gba.h
+# The game's src/physics.ld, or this one's: what gba.ld has take turns in IWRAM with the renderer.
+PHYSICS_LD := $(firstword $(wildcard src/physics.ld) $(NG)/physics.ld)
+LDFLAGS  := $(ARCH) -mthumb -nostartfiles -L $(dir $(PHYSICS_LD)) -T $(NG)/gba.ld -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
             -Wl,--print-memory-usage -specs=nosys.specs
 
 # walk.o before game.o: the templates both instantiate (pmove's tick, hop::lite's traces) are kept
@@ -110,7 +113,7 @@ $(B)/fixed16_gba_s.o: $(NG)/fixed16_gba.s | $(B)
 define gba_rom
 $(B)/platform_$(1).o: $(NG)/platform_gba.cpp $$(HDRS)
 	$$(CXX) $$(CXXFLAGS) -mthumb -DTEX_RAM=$(TEX_RAM) $(3) -c $$< -o $$@
-$(B)/$(1).elf: $$(OBJS) $(B)/platform_$(1).o $(NG)/gba.ld
+$(B)/$(1).elf: $$(OBJS) $(B)/platform_$(1).o $(NG)/gba.ld $(PHYSICS_LD)
 	$$(CXX) $$(LDFLAGS) $$(OBJS) $(B)/platform_$(1).o -lstdc++ -lc -lgcc -o $$@ -Wl,-Map,$(B)/$(1).map
 $(B)/$(1).gba: $(B)/$(1).elf $(NG)/gbaheader.py
 	$$(OBJCOPY) -O binary $$< $$@

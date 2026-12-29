@@ -123,7 +123,7 @@ COLD int fog_level_at(int32_t z) {
 // On the GBA the two lines are ARM (ground_arm.s): the same pixels as the C below.
 #define GROUND_ARM 1
 #endif
-#define LINE_CODE IWRAM_CODE
+#define LINE_CODE IWRAM_DRAW
 
 #if defined(RENDER_DEPTH) && defined(GROUND_ARM)
 #error "RENDER_DEPTH is in the C ground loops only"
@@ -329,7 +329,7 @@ LINE_CODE void line_pairs(
 
 // The sky: whatever is still undrawn above each column's ground, from row top down. (Above
 // top no column has ground, and render.cpp fills the sky there from its undrawn runs.)
-IWRAM_CODE void sky(renderer::pixel * fb, int top) {
+IWRAM_DRAW void sky(renderer::pixel * fb, int top) {
 	int low = top;
 	for (int x = 0; x < renderer::width; x++)
 		low = ybuf[x] > low ? ybuf[x] : low;
@@ -454,7 +454,7 @@ COLD bool watch(int32_t z, uint8_t * out, int x0, int x1) {
 COLD void unwatch() { num_watched = 0; }
 
 #ifndef RENDER_DEPTH
-COLD void look(const int32_t cam[3], int yaw, int cy) {
+IWRAM_CODE void look(const int32_t cam[3], int yaw, int cy) {
 	const int32_t cell = g->cell >> 16, side = cell << block_bits; // a block's side, map units
 	const int32_t radius = (side * 3) >> 2; // over half its diagonal
 	const int32_t fx = sin_q14[yaw & 1023], fy_ = -sin_q14[(yaw & 1023) + 256]; // forward, in the grid
@@ -515,7 +515,7 @@ COLD int reach(int32_t z) {
 }
 #endif
 
-IWRAM_CODE int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy, bool open) {
+IWRAM_DRAW int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy, bool open) {
 	stats = draw_stats {};
 	if (!g)
 		return 0;

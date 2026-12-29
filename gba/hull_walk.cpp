@@ -1,7 +1,7 @@
 // hop-godot's walk of a map's hull (hop_bsp_hull.h's recursive_hull_check_in), for a point in a tree
 // of clipnodes, which is every trace of a player or a creature against a map: ARM code in IWRAM. In
 // the cartridge it was a tenth of a frame where a few creatures are about. The Makefile builds this
-// for size, gba.ld puts it in IWRAM, and it is linked first, so that every other object's copy gives way to
+// for size, physics.ld puts it in IWRAM, and it is linked first, so that every other object's copy gives way to
 // it; fixed16_gba.h keeps them from inlining their own.
 namespace hopbsp { // inlined here, where -Os would call it at every node
 template <typename S> struct hull_math;
