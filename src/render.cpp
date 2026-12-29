@@ -131,14 +131,17 @@ int vh = max_rows; // rows drawn
 int fy = 120, cy = 80, ky = 2; // vertical focal length, centre row, 240 / fy
 int cb = 80; // rows below the centre row: vh - cy (not vh / 2 when the horizon is sheared)
 
-// The colormap's rows, by light. The GBA's IWRAM holds the ones most faces are lit by (init), and the
-// few other faces read theirs from the cartridge; elsewhere all of them are together.
+// The colormap's rows, by light. On the GBA the ones most faces are lit by (init) are in VRAM, which reads
+// as fast as IWRAM: ten rows fit after each of mode 4's two pages, in the 2,560 bytes the screen never shows.
+// The few other faces read theirs from the cartridge. Elsewhere all of them are together.
 #if defined(__arm__) && !defined(RENDER_LIGHT)
-constexpr int fast_rows = 5;
+constexpr int fast_rows = 20;
+inline uint8_t * fast_row(int k) { return reinterpret_cast<uint8_t *>(k < 10 ? 0x06009600 + k * 256 : 0x06013600 + (k - 10) * 256); }
 #else
 constexpr int fast_rows = map::light_levels;
-#endif
 uint8_t colormap[fast_rows * 256] IWRAM_DATA;
+inline uint8_t * fast_row(int k) { return colormap + k * 256; }
+#endif
 const uint8_t * light_row[map::light_levels] EWRAM_BSS;
 
 // The sky. With a panorama (map::sky), each view row shows one row of it (sky_v), and each view column a
@@ -2496,7 +2499,7 @@ COLD int count_faces(int n) {
 	return count;
 }
 
-// light_row: the fast_rows rows with the most faces copied into colormap, in order.
+// light_row: the fast_rows rows with the most faces copied to where they read fast, in order.
 COLD void keep_light_rows(const uint8_t * rows) {
 	int faces_at[map::light_levels] = {};
 	for (int i = 0; i < num_faces; i++)
@@ -2508,8 +2511,12 @@ COLD void keep_light_rows(const uint8_t * rows) {
 			more += faces_at[k] > faces_at[l] || (faces_at[k] == faces_at[l] && k < l);
 		light_row[l] = rows + l * 256;
 		if (more < fast_rows) {
-			memcpy(colormap + kept * 256, light_row[l], 256);
-			light_row[l] = colormap + kept++ * 256;
+			uint8_t * const to = fast_row(kept++);
+			for (int i = 0; i < 256; i += 2) { // VRAM takes no single bytes
+				const uint16_t two = static_cast<uint16_t>(light_row[l][i] | light_row[l][i + 1] << 8);
+				memcpy(__builtin_assume_aligned(to + i, 2), &two, 2);
+			}
+			light_row[l] = to;
 		}
 	}
 }
