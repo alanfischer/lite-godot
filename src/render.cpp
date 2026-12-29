@@ -876,8 +876,18 @@ struct screen_pos {
 	int32_t x, y; // screen, Q16
 };
 screen_pos sv[max_poly + 1]; // the face being drawn: screen positions, and the first again
-view_pos pv[max_poly]; // and view-space positions, if it is clipped
+view_pos polys[2][max_poly + 1]; // if it is clipped, its view-space positions, from the one into the other and back
+view_pos * pv; // the one that has them
 const uint16_t * whole; // or if it isn't, its vertices, in the cache
+
+// Where the face is on screen.
+struct face_shape {
+	int32_t xmin, ymin, xmax, ymax; // Q16
+	int ys, ye; // the rows it has pixels' middles in
+	int y; // the first of them open under its bounds
+	int first; // or a later one, before which it shows in none
+	int n; // vertices, in sv and pv
+};
 
 constexpr int affine_err = 2;
 
@@ -1202,23 +1212,9 @@ NOINLINE void cover_rows(active_face & F, int y, int ye) {
 }
 
 #ifdef SPAN_ARM
-// cover_rows, by rows_arm where it can.
+// cover_rows, by rows_arm where it can. The face shows in row y.
 inline void face_rows(active_face & F, int y, int ye) {
 	if (F.mode == mode_persp || F.mode == mode_affine) {
-		for (;; y++) { // to the first row any of it shows in, if there is one
-			if (y == ye)
-				return;
-			const scanline & L = lines[y];
-			if (L.n == line_full)
-				continue;
-			const int a = edges[0][y], b = edges[1][y];
-			const int xs = a < b ? a : b, xe = a < b ? b : a;
-			int i = 0;
-			while (i < L.n && L.e[i] <= xs)
-				i++;
-			if (i < L.n && xs < xe && L.s[i] < xe)
-				break;
-		}
 		make_ready(F);
 		const int far_rows = F.near_row < ye ? F.near_row : ye; // those no ground is nearer in
 		if (y < far_rows) {
@@ -1226,7 +1222,8 @@ inline void face_rows(active_face & F, int y, int ye) {
 			y = far_rows;
 		}
 	}
-	cover_rows(F, y, ye);
+	if (y < ye)
+		cover_rows(F, y, ye);
 }
 #else
 #define face_rows cover_rows
@@ -1234,6 +1231,7 @@ inline void face_rows(active_face & F, int y, int ye) {
 
 // --- clipping and projection -------------------------------------------------------------------
 
+#ifndef __arm__ // face_arm.s has it
 // Signed distance to clip plane k (inside >= 0). 0 near, 1 left, 2 right, 3 top, 4 bottom, 5 far.
 inline int64_t plane_dist(const view_pos & v, int k) {
 	switch (k) {
@@ -1283,6 +1281,7 @@ NOINLINE int clip_poly(const view_pos * in, int n, view_pos * out, int k) {
 	}
 	return m;
 }
+#endif
 
 inline void project(int32_t x, int32_t y, int32_t z, int32_t * sx, int32_t * sy) {
 	int sh;
@@ -1320,6 +1319,47 @@ TRANSFORM void transform(int vi, view_vert & out) {
 	out.frame = frame;
 }
 
+#ifdef __arm__
+// draw_face up to where it is to be drawn, in ARM (face_arm.s), and what it needs of the frame and the map in one place.
+extern "C" void face_arm(int fi, const uint16_t * fv, int n);
+void show_face(const map::face & f, const uint16_t * fv);
+struct face_consts_t {
+	view_vert * cache_tag; // where the first slot's tag is: its out, frame and id
+	uint32_t frame; // << 8
+	uint32_t own[2]; // face_arm's
+	const int32_t * verts;
+	int32_t forward[4], right[3], down[4]; // cF, cR (its middle one is always 0: no roll), cD, each with cam_view's
+	int32_t fy, cy, cb, far_z;
+	const int32_t * recip; // recip_tab less 256 entries: 1/x by its top 10 bits
+	int32_t fy_again, cy_16;
+	int32_t vh;
+	const map::face * faces;
+	const uint16_t * faceverts;
+	const uint8_t * gone;
+	screen_pos * sv;
+	scanline * lines;
+	uint8_t (*edges)[max_rows];
+	view_pos (*polys)[max_poly + 1];
+	view_pos ** pv;
+	void (*transform)(int, view_vert &);
+	void (*show)(const map::face &, const uint16_t *);
+	face_shape shape;
+} face_consts;
+static_assert(sizeof(view_vert) == 24 && offsetof(view_vert, out) == 12 && offsetof(view_vert, frame) == 13 &&
+                  offsetof(view_vert, id) == 14 && offsetof(view_vert, sx) == 16 && vcache_size == 4096 && near_z == 4 << 16 &&
+                  offsetof(face_consts_t, verts) == 16 && offsetof(face_consts_t, fy) == 64 && offsetof(face_consts_t, recip) == 80 &&
+                  offsetof(face_consts_t, vh) == 92 && offsetof(face_consts_t, faces) == 96 && offsetof(face_consts_t, sv) == 108 &&
+                  offsetof(face_consts_t, polys) == 120 && offsetof(face_consts_t, show) == 132 && offsetof(face_consts_t, shape) == 136 &&
+                  offsetof(face_shape, ye) == 20 && offsetof(face_shape, first) == 28 && offsetof(face_shape, n) == 32,
+              "face_arm.s reads them so");
+static_assert(max_rows == 160 && width == 120 && max_gaps == 12 && sizeof(scanline) == 25 && max_poly == 17 &&
+                  sizeof(map::face) == 44 && offsetof(map::face, firstvert) == 4 && offsetof(map::face, flags) == 10 &&
+                  map::face_through == 0xF2 && gone_bits == 4,
+              "and these");
+constexpr face_shape & shape = face_consts.shape;
+#else
+face_shape shape;
+
 // Vertex vi in view space, transformed if this frame hasn't yet, or if another vertex has taken
 // its slot since. Read a vertex's fields before asking for the next: the next can take the slot.
 inline const view_vert & view_vertex(int vi) {
@@ -1332,27 +1372,6 @@ inline const view_vert & view_vertex(int vi) {
 // The face's n vertices, transformed; sv gets the screen positions of those inside every clip plane. Returns which planes
 // any of them is outside of, or -1 if the face isn't to be drawn: its first vertex is farther than gone, in 16 map units (a
 // speck or a hair), or all of them are outside one plane.
-#ifdef __arm__
-// In ARM (face_arm.s), to the same bits, from what it needs of the frame in one place.
-struct face_consts_t {
-	view_vert * cache_tag; // where the first slot's tag is: its out, frame and id
-	uint32_t frame; // << 8
-	uint32_t own[2]; // face_verts_arm's
-	const int32_t * verts;
-	int32_t forward[4], right[3], down[4]; // cF, cR (its middle one is always 0: no roll), cD, each with cam_view's
-	int32_t fy, cy, cb, far_z;
-	const int32_t * recip; // recip_tab less 256 entries: 1/x by its top 10 bits
-	int32_t fy_again, cy_16;
-	int32_t vh;
-} face_consts;
-extern "C" int face_verts_arm(const uint16_t * fv, int n, screen_pos * out, face_consts_t * consts, int gone);
-static_assert(sizeof(view_vert) == 24 && offsetof(view_vert, out) == 12 && offsetof(view_vert, frame) == 13 &&
-                  offsetof(view_vert, id) == 14 && offsetof(view_vert, sx) == 16 && vcache_size == 4096 && near_z == 4 << 16 &&
-                  offsetof(face_consts_t, verts) == 16 && offsetof(face_consts_t, fy) == 64 && offsetof(face_consts_t, recip) == 80 &&
-                  offsetof(face_consts_t, vh) == 92 && max_rows == 160 && width == 120,
-              "face_arm.s reads them so");
-inline int face_verts(const uint16_t * fv, int n, int gone) { return face_verts_arm(fv, n, sv, &face_consts, gone); }
-#else
 inline int face_verts(const uint16_t * fv, int n, int gone) {
 	if (view_vertex(fv[0]).z >> 20 > gone)
 		return -1;
@@ -1391,17 +1410,21 @@ COLD void set_face_consts() {
 	c.vh = vh;
 	c.far_z = far_z;
 	c.recip = reinterpret_cast<const int32_t *>(reinterpret_cast<uintptr_t>(recip_tab) - 256 * sizeof recip_tab[0]);
+	c.faces = faces;
+	c.faceverts = faceverts;
+	c.gone = face_gone;
+	c.sv = sv;
+	c.lines = lines;
+	c.edges = edges;
+	c.polys = polys;
+	c.pv = &pv;
+	c.transform = transform;
+	c.show = show_face;
 #endif
 }
 
+#ifndef __arm__ // face_arm.s has it
 // The face's n edges, into edges.
-#ifdef __arm__
-extern "C" void face_edges_arm(const screen_pos * at, int n, uint8_t (*out)[max_rows], const face_consts_t * consts); // face_arm.s
-inline void face_edges(int n) {
-	sv[n] = sv[0];
-	face_edges_arm(sv, n, edges, &face_consts);
-}
-#else
 void edge(const screen_pos & p0, const screen_pos & p1) {
 	if (p0.y == p1.y)
 		return;
@@ -1553,95 +1576,28 @@ NOINLINE void draw_span_through(const active_face & F, int y, int x0, int x1) {
 	}
 }
 
-// Scratch for draw_face, off the stack: IWRAM's stack is small, and the BSP walk recurses.
-view_pos clipbuf[2][max_poly] EWRAM_BSS;
-
-// Face fi; or with fv, a piece of it: its n vertices.
-NOINLINE void draw_face(int fi, const uint16_t * fv = nullptr, int n = 0) { // not inlined: walk recurses
-	TALLY(faces_tried);
-	const map::face & f = faces[fi];
-	if (!fv) {
-		fv = faceverts + f.firstvert;
-		n = f.numverts;
-	}
-#ifndef RENDER_DEPTH
-	static_assert(gone_bits == 4);
-	const int any = face_verts(fv, n, face_gone[fi]);
-#else
-	const int any = face_verts(fv, n, INT32_MAX);
-#endif
-	if (any < 0) {
-		TICK(prof_face);
-		return;
-	}
-	if (any) {
-		view_pos(&buf)[2][max_poly] = clipbuf;
-		for (int k = 0; k < n; k++) {
-			const view_vert & v = view_vertex(fv[k]);
-			buf[0][k] = { v.x, v.y, v.z };
-		}
-		int cur_buf = 0;
-		for (int k = 0; k < 6 && n >= 3; k++) {
-			if (!(any & (1 << k)))
-				continue;
-			n = clip_poly(buf[cur_buf], n, buf[cur_buf ^ 1], k);
-			cur_buf ^= 1;
-		}
-		if (n < 3) {
-			TICK(prof_face);
-			return;
-		}
-		for (int k = 0; k < n; k++) {
-			const view_pos & c = buf[cur_buf][k];
-			project(c.x, c.y, c.z, &sv[k].x, &sv[k].y);
-			pv[k] = c;
-		}
-	}
-	int32_t ymin = sv[0].y, ymax = ymin, xmin = sv[0].x, xmax = xmin;
-	for (int k = 1; k < n; k++) {
-		const int32_t x = sv[k].x, y = sv[k].y;
-		if (y < ymin)
-			ymin = y;
-		if (y > ymax)
-			ymax = y;
-		if (x < xmin)
-			xmin = x;
-		if (x > xmax)
-			xmax = x;
-	}
-	int ys = (ymin + 32767) >> 16, ye = (ymax + 32767) >> 16;
-	if (ys < 0)
-		ys = 0;
-	if (ye > vh)
-		ye = vh;
-	TICK(prof_face);
-	if (ys >= ye || (xmin + 32767) >> 16 >= (xmax + 32767) >> 16) // between rows, or columns: no pixel's centre
-		return;
-	// Skip the edge walk if every row it touches is already drawn under its bounds.
-	int y = first_open_row(ys, ye, (xmin >> 16) - 1, (xmax >> 16) + 2);
-	if (y == ye) {
-		TICK(prof_cover);
-		return;
-	}
-	whole = any ? nullptr : fv;
+// Draw face f, whose shape is known: its vertices in the cache, or if fv is null, in pv.
+NOINLINE void show_face(const map::face & f, const uint16_t * fv) {
+	const face_shape & s = shape;
+	const int n = s.n;
+	const int32_t xmin = s.xmin, ymin = s.ymin, xmax = s.xmax, ymax = s.ymax;
+	whole = fv;
 	int32_t zmin = INT32_MAX, zmax = INT32_MIN;
 	for (int k = 0; k < n; k++) {
-		const int32_t z = any ? pv[k].z : vcache[fv[k] & (vcache_size - 1)].z;
+		const int32_t z = fv ? vcache[fv[k] & (vcache_size - 1)].z : pv[k].z;
 		if (z < zmin)
 			zmin = z;
 		if (z > zmax)
 			zmax = z;
 	}
-	face_edges(n);
-	TICK(prof_edge);
 
 	active_face & F = cur;
 	F.f = &f;
 	F.ready = false;
 	F.bx0 = (xmin >> 16) - 1;
 	F.bx1 = (xmax >> 16) + 1;
-	F.by0 = ys;
-	F.by1 = ye;
+	F.by0 = s.ys;
+	F.by1 = s.ye;
 	F.n = n;
 	// Affine error estimate, in pixels: about a quarter of the depth ratio's excess over 1,
 	// times the face's size on screen.
@@ -1666,11 +1622,92 @@ NOINLINE void draw_face(int fi, const uint16_t * fv = nullptr, int n = 0) { // n
 	F.flat = xmax - xmin <= flat_size << 16 && ymax - ymin <= flat_size << 16;
 	F.near_row = near_on ? ground::reach(zmax) : max_rows;
 #endif
-	if ((f.flags & map::face_through) && !through_rows(F, y, ye))
-		return;
-	face_rows(F, y, ye);
+	int y = s.first;
+	if (f.flags & map::face_through) {
+		y = s.y;
+		if (!through_rows(F, y, s.ye))
+			return;
+	}
+	face_rows(F, y, s.ye);
 	TICK(prof_cover);
 }
+
+// Face fi; or with fv, a piece of it: its n vertices.
+#ifdef __arm__
+inline void draw_face(int fi, const uint16_t * fv = nullptr, int n = 0) { face_arm(fi, fv, n); }
+#else
+NOINLINE void draw_face(int fi, const uint16_t * fv = nullptr, int n = 0) { // not inlined: walk recurses
+	TALLY(faces_tried);
+	const map::face & f = faces[fi];
+	if (!fv) {
+		fv = faceverts + f.firstvert;
+		n = f.numverts;
+	}
+#ifndef RENDER_DEPTH
+	static_assert(gone_bits == 4);
+	const int any = face_verts(fv, n, face_gone[fi]);
+#else
+	const int any = face_verts(fv, n, INT32_MAX);
+#endif
+	if (any < 0) {
+		TICK(prof_face);
+		return;
+	}
+	if (any) {
+		pv = polys[0];
+		for (int k = 0; k < n; k++) {
+			const view_vert & v = view_vertex(fv[k]);
+			pv[k] = { v.x, v.y, v.z };
+		}
+		for (int k = 0; k < 6 && n >= 3; k++) {
+			if (!(any & (1 << k)))
+				continue;
+			view_pos * const out = polys[pv == polys[0]];
+			n = clip_poly(pv, n, out, k);
+			pv = out;
+		}
+		if (n < 3) {
+			TICK(prof_face);
+			return;
+		}
+		for (int k = 0; k < n; k++)
+			project(pv[k].x, pv[k].y, pv[k].z, &sv[k].x, &sv[k].y);
+	}
+	face_shape & s = shape;
+	s.n = n;
+	s.xmin = s.xmax = sv[0].x;
+	s.ymin = s.ymax = sv[0].y;
+	for (int k = 1; k < n; k++) {
+		const int32_t x = sv[k].x, y = sv[k].y;
+		if (y < s.ymin)
+			s.ymin = y;
+		if (y > s.ymax)
+			s.ymax = y;
+		if (x < s.xmin)
+			s.xmin = x;
+		if (x > s.xmax)
+			s.xmax = x;
+	}
+	s.ys = (s.ymin + 32767) >> 16;
+	s.ye = (s.ymax + 32767) >> 16;
+	if (s.ys < 0)
+		s.ys = 0;
+	if (s.ye > vh)
+		s.ye = vh;
+	TICK(prof_face);
+	if (s.ys >= s.ye || (s.xmin + 32767) >> 16 >= (s.xmax + 32767) >> 16) // between rows, or columns: no pixel's centre
+		return;
+	// Skip the edge walk if every row it touches is already drawn under its bounds.
+	s.y = s.first = first_open_row(s.ys, s.ye, (s.xmin >> 16) - 1, (s.xmax >> 16) + 2);
+	if (s.y == s.ye) {
+		TICK(prof_cover);
+		return;
+	}
+	face_edges(n);
+	TICK(prof_edge);
+	show_face(f, any ? nullptr : fv);
+}
+#endif
 
 // --- the tree -------------------------------------------------------------------------------
 
@@ -2410,7 +2447,7 @@ COLD void walk_all(int planes_left) {
 	w.leaf_watch = leaf_watch;
 	w.occ_due = occ_due;
 	w.lines_left = &lines_left;
-	w.draw_face = draw_face;
+	w.draw_face = face_arm;
 	w.leaf_here = leaf_here;
 	w.node_hidden = node_hidden;
 	w.node_side = node_side;
@@ -2932,6 +2969,9 @@ struct span_globals_t {
 static_assert(sizeof(renderer::scanline) == 25 && renderer::max_gaps == 12 && renderer::max_rows == 160 && renderer::width == 120 &&
                   offsetof(span_globals_t, lines_left) == 20 && offsetof(span_globals_t, slow) == 24,
               "span_arm.s reads them so");
+// And where face_arm.s finds its own.
+extern "C" renderer::face_consts_t * const face_at;
+__attribute__((section(".iwram.face_at"))) renderer::face_consts_t * const face_at = &renderer::face_consts;
 extern "C" span_globals_t span_globals;
 span_globals_t span_globals = { &renderer::fb, renderer::lines, renderer::edges, renderer::recip_tab - 256, renderer::inv_len + 16,
 	                            &renderer::lines_left, renderer::draw_span_c };
