@@ -64,7 +64,7 @@ What only a machine has is kept from the rest: its start-up, screen, keys and so
 ## On the GBA
 
 `gba/gba.mk` makes a ROM of a game: the engine, `gba/`'s side of `platform.h`, and the ARM loops for
-spans, ground and hulls. The game's own Makefile says where its folder and maps are, includes it, and
+faces, spans, ground and hulls. The game's own Makefile says where its folder and maps are, includes it, and
 assembles its data. `gba.mk`'s first lines say what it needs, and Wanderyn's `gba/Makefile` is an example.
 Beside the files above, the game gives **`game_gba.h`**: how it starts, a frame of it, and the key help.
 A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gba.h`.

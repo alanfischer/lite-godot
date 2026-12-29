@@ -47,7 +47,7 @@ enum profile_bucket {
 	prof_walk, // the BSP walk itself: node tests, frustum culls, face marking
 	prof_face, // a face's vertices: transform, clip, project
 	prof_edge, // walking its edges into per-row bounds
-	prof_cover, // finding the rows' undrawn runs
+	prof_cover, // finding the rows' undrawn runs; and on the GBA the two above, which are one there (face_arm.s)
 	prof_setup, // texture gradients, once per face that draws
 	prof_span, // filling pixels
 	prof_fill, // blacking out anything nothing covered
