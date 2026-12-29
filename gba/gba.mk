@@ -54,7 +54,7 @@ LDFLAGS  := $(ARCH) -mthumb -nostartfiles -T $(NG)/gba.ld -Wl,--gc-sections -Wl,
 # walk.o before game.o: the templates both instantiate (pmove's tick, hop::lite's traces) are kept
 # from the first object that has them, and walk.o's are its -O3 ARM ones.
 OBJS := $(B)/crt0.o $(B)/hull_walk.o $(B)/walk.o $(B)/game.o $(B)/loop.o $(B)/render.o $(B)/ground.o $(B)/ground_arm.o \
-        $(B)/span_arm.o $(B)/hud.o $(B)/sprites.o $(B)/sprites_gba.o $(B)/sound_gba.o $(B)/fixed16_gba.o $(B)/fixed16_gba_s.o $(B)/gamedata.o
+        $(B)/span_arm.o $(B)/face_arm.o $(B)/hud.o $(B)/sprites.o $(B)/sprites_gba.o $(B)/sound_gba.o $(B)/fixed16_gba.o $(B)/fixed16_gba_s.o $(B)/gamedata.o
 
 all:
 
@@ -102,7 +102,7 @@ $(B)/hud.o $(B)/sprites.o: $(B)/%.o: $(NE)/%.cpp $(HDRS)
 	$(CXX) $(CXXFLAGS) -mthumb -c $< -o $@
 $(B)/sprites_gba.o $(B)/sound_gba.o $(B)/fixed16_gba.o: $(B)/%.o: $(NG)/%.cpp $(HDRS)
 	$(CXX) $(CXXFLAGS) -mthumb -c $< -o $@
-$(B)/crt0.o $(B)/ground_arm.o $(B)/span_arm.o: $(B)/%.o: $(NG)/%.s | $(B)
+$(B)/crt0.o $(B)/ground_arm.o $(B)/span_arm.o $(B)/face_arm.o: $(B)/%.o: $(NG)/%.s | $(B)
 	$(CC) $(ARCH) -c $< -o $@
 $(B)/fixed16_gba_s.o: $(NG)/fixed16_gba.s | $(B)
 	$(CC) $(ARCH) -c $< -o $@

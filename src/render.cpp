@@ -77,6 +77,13 @@ static uint32_t prof_last;
 
 namespace {
 
+// Counts one more of the frame's field, but for the GBA, where nothing reads them and each is slow memory twice.
+#if defined(__arm__) && !defined(RENDER_PROFILE)
+#define TALLY(field) ((void)0)
+#else
+#define TALLY(field) (stats.field++)
+#endif
+
 #ifdef MAP_LIMITS // these, for a build with its maps in it (the GBA's)
 #include MAP_LIMITS
 #else
@@ -187,10 +194,10 @@ uint8_t leaf_watch[max_leaves / 8] EWRAM_BSS; // bit l: something is linked to l
 // (ww_chasm has 15,853), so each slot holds whichever vertex last used it.
 struct view_vert {
 	int32_t x, y, z; // view space, Q16
-	int32_t sx, sy; // screen, Q16: valid when out == 0
-	uint16_t id; // the vertex
-	uint8_t frame;
 	uint8_t out; // outside which clip planes
+	uint8_t frame;
+	uint16_t id; // the vertex
+	int32_t sx, sy; // screen, Q16: valid when out == 0
 };
 view_vert vcache[vcache_size] EWRAM_BSS;
 
@@ -210,9 +217,14 @@ scanline lines[max_rows] IWRAM_DATA;
 int lines_left;
 bool occ_on; // something is drawn this frame, and occlusion tests are on (occ_wait)
 
-// A face's edges per row: the first pixel column at or right of the edge. 16 bits, for EWRAM's
-// 16-bit bus.
-int16_t edge_a[max_rows] EWRAM_BSS, edge_b[max_rows] EWRAM_BSS;
+// A face's edges per row, those that go down and those that go up: the first pixel column at or right of the edge.
+#ifdef __arm__
+uint8_t edges[2][max_rows]; // 0 to width: face_edges_arm sees to it
+constexpr bool edges_in_view = true;
+#else
+int16_t edges[2][max_rows];
+constexpr bool edges_in_view = false; // rounding can put one a column out
+#endif
 pixel * fb;
 
 // ---------------------------------------------------------------------------------------------
@@ -558,7 +570,7 @@ NOINLINE void setup_face(active_face & F) {
 		}
 	}
 	F.ready = true;
-	stats.faces_drawn++;
+	TALLY(faces_drawn);
 }
 
 inline int32_t tex_coord(int32_t p, int32_t r, int sh, int extra) {
@@ -859,8 +871,9 @@ struct view_pos {
 struct screen_pos {
 	int32_t x, y; // screen, Q16
 };
-screen_pos sv[max_poly]; // the face being drawn: screen positions
-view_pos pv[max_poly]; // and view-space positions
+screen_pos sv[max_poly + 1]; // the face being drawn: screen positions, and the first again
+view_pos pv[max_poly]; // and view-space positions, if it is clipped
+const uint16_t * whole; // or if it isn't, its vertices, in the cache
 
 constexpr int affine_err = 2;
 
@@ -962,8 +975,8 @@ COLD void setup_flat(active_face & F) {
 	F.tex = &flat_texel[f.tex];
 	F.cmap = cmap_for(F.level, f.light);
 	F.ready = true;
-	stats.faces_drawn++;
-	stats.faces_affine++;
+	TALLY(faces_drawn);
+	TALLY(faces_affine);
 }
 #endif
 
@@ -978,8 +991,18 @@ NOINLINE bool setup_affine(active_face & F, int n) {
 		int32_t svv[3] = { dot_q14(s, cR, 14), dot_q14(s, cD, 14), dot_q14(s, cF, 14) }; // Q24
 		int32_t u0 = static_cast<int32_t>(static_cast<uint32_t>(dot_q14(s, cam, 24) + off) & ((64u << 16) - 1));
 		for (int k = 0; k < 3; k++) {
-			const view_pos & c = pv[idx[k]];
-			int32_t q[3] = { c.x, c.y, c.z };
+			int32_t q[3];
+			if (whole) {
+				const view_vert & c = vcache[whole[idx[k]] & (vcache_size - 1)];
+				q[0] = c.x;
+				q[1] = c.y;
+				q[2] = c.z;
+			} else {
+				const view_pos & c = pv[idx[k]];
+				q[0] = c.x;
+				q[1] = c.y;
+				q[2] = c.z;
+			}
 			uv[axis][k] = dot_q14(svv, q, 24) + u0;
 		}
 	}
@@ -1000,8 +1023,8 @@ NOINLINE bool setup_affine(active_face & F, int n) {
 	if (F.mode & mode_fog)
 		setup_fog_affine(F);
 	F.ready = true;
-	stats.faces_drawn++;
-	stats.faces_affine++;
+	TALLY(faces_drawn);
+	TALLY(faces_affine);
 	return true;
 }
 
@@ -1158,11 +1181,11 @@ NOINLINE void cover_rows(active_face & F, int y, int ye) {
 	for (; y < ye; y++) {
 		if (lines[y].n == line_full)
 			continue;
-		int a = edge_a[y], b = edge_b[y];
+		int a = edges[0][y], b = edges[1][y];
 		int xs = a < b ? a : b, xe = a < b ? b : a;
-		if (xs < 0)
+		if (!edges_in_view && xs < 0)
 			xs = 0;
-		if (xe > width)
+		if (!edges_in_view && xe > width)
 			xe = width;
 		if (xs < xe)
 			cover(F, y, xs, xe);
@@ -1230,7 +1253,12 @@ inline void project(int32_t x, int32_t y, int32_t z, int32_t * sx, int32_t * sy)
 	*sy = (cy << 16) + fy * yz;
 }
 
-void transform(int vi, view_vert & out) {
+#ifdef __arm__ // face_arm.s has it, for all but a vertex that lost its slot to another of its own face's
+#define TRANSFORM COLD
+#else
+#define TRANSFORM
+#endif
+TRANSFORM void transform(int vi, view_vert & out) {
 	const int32_t * p = verts + vi * 3;
 	// In 32 bits: the vertex in 1/16 units (Q4) against the Q14 basis, less the camera's view
 	// position, worked out once a frame. A vertex within 4,096 units on each axis (GoldSrc's
@@ -1261,10 +1289,79 @@ inline const view_vert & view_vertex(int vi) {
 	return v;
 }
 
+// The face's n vertices, transformed; sv gets the screen positions of those inside every clip plane. Returns which planes
+// any of them is outside of, or -1 if the face isn't to be drawn: its first vertex is farther than gone, in 16 map units (a
+// speck or a hair), or all of them are outside one plane.
+#ifdef __arm__
+// In ARM (face_arm.s), to the same bits, from what it needs of the frame in one place.
+struct face_consts_t {
+	view_vert * cache_tag; // where the first slot's tag is: its out, frame and id
+	uint32_t frame; // << 8
+	const int32_t * verts;
+	int32_t row[3][4]; // cR, cD, cF, each with cam_view's
+	int32_t fy, cy, cb, far_z;
+	const int32_t * recip; // recip_tab less 256 entries: 1/x by its top 10 bits
+	int32_t fy_again, cy_16;
+	int32_t vh;
+} face_consts;
+extern "C" int face_verts_arm(const uint16_t * fv, int n, screen_pos * out, const face_consts_t * consts, int gone);
+static_assert(sizeof(view_vert) == 24 && offsetof(view_vert, out) == 12 && offsetof(view_vert, frame) == 13 &&
+                  offsetof(view_vert, id) == 14 && offsetof(view_vert, sx) == 16 && vcache_size == 4096 && near_z == 4 << 16 &&
+                  offsetof(face_consts_t, verts) == 8 && offsetof(face_consts_t, fy) == 60 && offsetof(face_consts_t, recip) == 76 &&
+                  offsetof(face_consts_t, vh) == 88 && max_rows == 160 && width == 120,
+              "face_arm.s reads them so");
+inline int face_verts(const uint16_t * fv, int n, int gone) { return face_verts_arm(fv, n, sv, &face_consts, gone); }
+#else
+inline int face_verts(const uint16_t * fv, int n, int gone) {
+	if (view_vertex(fv[0]).z >> 20 > gone)
+		return -1;
+	uint8_t all = 0xFF, any = 0;
+	for (int k = 0; k < n; k++) {
+		const view_vert & v = view_vertex(fv[k]);
+		const uint8_t out = v.out;
+		all &= out;
+		any |= out;
+		sv[k].x = v.sx; // valid if no vertex is out
+		sv[k].y = v.sy;
+	}
+	return all ? -1 : any;
+}
+#endif
+// The camera, or its place, has changed, or the vertices have.
+COLD void set_face_consts() {
+#ifdef __arm__
+	face_consts_t & c = face_consts;
+	c.cache_tag = reinterpret_cast<view_vert *>(&vcache[0].out);
+	c.frame = static_cast<uint32_t>(frame) << 8;
+	c.verts = verts;
+	for (int i = 0; i < 3; i++) {
+		c.row[0][i] = cR[i];
+		c.row[1][i] = cD[i];
+		c.row[2][i] = cF[i];
+		c.row[i][3] = cam_view[i];
+	}
+	c.fy = c.fy_again = fy;
+	c.cy = cy;
+	c.cy_16 = cy << 16;
+	c.cb = cb;
+	c.vh = vh;
+	c.far_z = far_z;
+	c.recip = reinterpret_cast<const int32_t *>(reinterpret_cast<uintptr_t>(recip_tab) - 256 * sizeof recip_tab[0]);
+#endif
+}
+
+// The face's n edges, into edges.
+#ifdef __arm__
+extern "C" void face_edges_arm(const screen_pos * at, int n, uint8_t (*out)[max_rows], const face_consts_t * consts); // face_arm.s
+inline void face_edges(int n) {
+	sv[n] = sv[0];
+	face_edges_arm(sv, n, edges, &face_consts);
+}
+#else
 void edge(const screen_pos & p0, const screen_pos & p1) {
 	if (p0.y == p1.y)
 		return;
-	int16_t * dst = p0.y < p1.y ? edge_a : edge_b;
+	int16_t * dst = edges[p0.y < p1.y ? 0 : 1];
 	const screen_pos & top = p0.y < p1.y ? p0 : p1;
 	const screen_pos & bot = p0.y < p1.y ? p1 : p0;
 	int ys = (top.y + 32767) >> 16, ye = (bot.y + 32767) >> 16;
@@ -1284,6 +1381,12 @@ void edge(const screen_pos & p0, const screen_pos & p1) {
 		xi += s;
 	}
 }
+
+inline void face_edges(int n) {
+	for (int k = 0; k < n; k++)
+		edge(sv[k], sv[k + 1 == n ? 0 : k + 1]);
+}
+#endif
 
 // The first row in [y0, y1) with an undrawn run reaching into columns [x0, x1), or y1 if none.
 int first_open_row(int y0, int y1, int x0, int x1) {
@@ -1322,7 +1425,7 @@ bool keeping EWRAM_BSS; // the walk is on: not yet drawing them
 uint8_t brush_now EWRAM_BSS; // whose faces are being drawn
 const uint8_t * blends EWRAM_BSS;
 
-// For face F, its edges in edge_a and edge_b. While the walk is on, keeps rows [y, ye) of it and is false: not to be
+// For face F, its edges in edges. While the walk is on, keeps rows [y, ye) of it and is false: not to be
 // drawn yet. After, true.
 COLD bool through_rows(active_face & F, int y, int ye) {
 	if (!keeping) {
@@ -1345,7 +1448,7 @@ COLD bool through_rows(active_face & F, int y, int ye) {
 		const scanline & L = lines[row];
 		if (L.n == line_full)
 			continue;
-		const int a = edge_a[row] < edge_b[row] ? edge_a[row] : edge_b[row], b = edge_a[row] < edge_b[row] ? edge_b[row] : edge_a[row];
+		const int down = edges[0][row], up = edges[1][row], a = down < up ? down : up, b = down < up ? up : down;
 		for (int i = 0; i < L.n; i++) {
 			const int s = L.s[i] > a ? L.s[i] : a, e = L.e[i] < b ? L.e[i] : b;
 			if (s < e) {
@@ -1411,29 +1514,22 @@ view_pos clipbuf[2][max_poly] EWRAM_BSS;
 
 // Face fi; or with fv, a piece of it: its n vertices.
 NOINLINE void draw_face(int fi, const uint16_t * fv = nullptr, int n = 0) { // not inlined: walk recurses
-	stats.faces_tried++;
+	TALLY(faces_tried);
 	const map::face & f = faces[fi];
 	if (!fv) {
 		fv = faceverts + f.firstvert;
 		n = f.numverts;
 	}
-	uint8_t all = 0xFF, any = 0;
 #ifndef RENDER_DEPTH
-	if (view_vertex(fv[0]).z >> (16 + gone_bits) > face_gone[fi]) // a speck or a hair, by its first vertex's depth
-		return;
+	static_assert(gone_bits == 4);
+	const int any = face_verts(fv, n, face_gone[fi]);
+#else
+	const int any = face_verts(fv, n, INT32_MAX);
 #endif
-	for (int k = 0; k < n; k++) {
-		const view_vert & v = view_vertex(fv[k]);
-		const uint8_t out = v.out;
-		all &= out;
-		any |= out;
-		sv[k].x = v.sx; // valid if no vertex is out
-		sv[k].y = v.sy;
-	}
-	if (all) {
+	if (any < 0) {
 		TICK(prof_face);
 		return;
-	} // wholly outside one plane
+	}
 	if (any) {
 		view_pos(&buf)[2][max_poly] = clipbuf;
 		for (int k = 0; k < n; k++) {
@@ -1483,20 +1579,16 @@ NOINLINE void draw_face(int fi, const uint16_t * fv = nullptr, int n = 0) { // n
 		TICK(prof_cover);
 		return;
 	}
-	if (!any) // it may draw: its view positions, which most faces never need
-		for (int k = 0; k < n; k++) {
-			const view_vert & v = vcache[fv[k] & (vcache_size - 1)];
-			pv[k] = { v.x, v.y, v.z };
-		}
-	int32_t zmin = pv[0].z, zmax = zmin;
-	for (int k = 1; k < n; k++) {
-		if (pv[k].z < zmin)
-			zmin = pv[k].z;
-		if (pv[k].z > zmax)
-			zmax = pv[k].z;
+	whole = any ? nullptr : fv;
+	int32_t zmin = INT32_MAX, zmax = INT32_MIN;
+	for (int k = 0; k < n; k++) {
+		const int32_t z = any ? pv[k].z : vcache[fv[k] & (vcache_size - 1)].z;
+		if (z < zmin)
+			zmin = z;
+		if (z > zmax)
+			zmax = z;
 	}
-	for (int k = 0; k < n; k++)
-		edge(sv[k], sv[k + 1 == n ? 0 : k + 1]);
+	face_edges(n);
 	TICK(prof_edge);
 
 	active_face & F = cur;
@@ -1912,12 +2004,18 @@ static_assert(max_face_verts == 11);
 COLD void draw_piece(int fi, const int32_t (*at)[3], int n) {
 	const int32_t * const all = verts;
 	verts = at[0];
+#ifdef __arm__
+	face_consts.verts = verts;
+#endif
 	for (int k = 0; k < n; k++)
 		vcache[k].frame = 0;
 	draw_face(fi, in_order, n);
 	for (int k = 0; k < n; k++)
 		vcache[k].frame = 0;
 	verts = all;
+#ifdef __arm__
+	face_consts.verts = verts;
+#endif
 }
 
 // A convex polygon of n vertices as a fan of as many of max_face_verts as it takes: calls each(its vertices, how many).
@@ -2065,6 +2163,7 @@ COLD void stand_off(const int32_t at[3], int way) {
 	cam_view[0] = dot_q14(cam, cR, 14);
 	cam_view[1] = dot_q14(cam, cD, 14);
 	cam_view[2] = dot_q14(cam, cF, 14);
+	set_face_consts();
 }
 
 // Entity who's part in the leaf that k links it to, front to back.
@@ -2237,7 +2336,7 @@ void walk(int n, int planes_left) {
 		stats.nodes_occluded++;
 		return;
 	}
-	stats.nodes_walked++;
+	TALLY(nodes_walked);
 	const int side = side_of(planes[nd.plane], cam);
 	walk(nd.children[side], planes_left);
 	for (int i = 0; i < nd.numfaces; i++) {
@@ -2666,6 +2765,7 @@ COLD void render(pixel * target) {
 	memset(brush_hidden, 0, sizeof brush_hidden);
 	num_kept = kept_used = 0;
 	keeping = true;
+	set_face_consts(); // after the frame's number, and aim()
 	open_lines();
 	occ_on = false;
 	occ_tests = 0;
