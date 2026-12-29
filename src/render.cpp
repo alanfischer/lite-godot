@@ -658,14 +658,16 @@ inline uint32_t pack_step(int32_t du16, int32_t dv16) {
 	} while (0)
 
 #if defined(__arm__) && SEG_SHIFT == 4
-// The same span in ARM (span_arm.s): returns 0 once drawn, or 1, having drawn nothing, for a
-// span it leaves to the C below (none on the test maps), which then lives in ROM.
+// The same span in ARM, and a face's rows whole (span_arm.s): it leaves to the C below, which then lives in ROM, a span
+// with a depth or a shift out of the ordinary (none on the test maps).
 #define SPAN_ARM 1
-static_assert(offsetof(active_face, qa) == 36 && offsetof(active_face, ua) == 48 && offsetof(active_face, va) == 60 &&
+static_assert(offsetof(active_face, mode) == 5 && offsetof(active_face, au) == 8 && offsetof(active_face, av) == 20 &&
+                  offsetof(active_face, duv) == 32 && mode_persp == 0 && mode_affine == 1 && offsetof(active_face, qa) == 36 && offsetof(active_face, ua) == 48 && offsetof(active_face, va) == 60 &&
                   offsetof(active_face, ushift) == 72 && offsetof(active_face, vshift) == 76 &&
                   offsetof(active_face, tex) == 80 && offsetof(active_face, cmap) == 84,
               "span_arm.s reads active_face at fixed offsets");
-extern "C" int span_arm(active_face * F, int y, int x0, int x1);
+extern "C" void span_arm(active_face * F, int y, int x0, int x1);
+extern "C" void rows_arm(active_face * F, int y, int ye);
 #define SPAN_C COLD
 #else
 #define SPAN_C NOINLINE
@@ -740,12 +742,11 @@ SPAN_C void draw_span_c(active_face & F, int y, int x0, int x1) {
 }
 
 #ifdef SPAN_ARM
-inline void draw_span(active_face & F, int y, int x0, int x1) {
-	if (span_arm(&F, y, x0, x1) != 0)
-		draw_span_c(F, y, x0, x1);
-}
+inline void draw_span(active_face & F, int y, int x0, int x1) { span_arm(&F, y, x0, x1); }
+inline void draw_span_affine(active_face & F, int y, int x0, int x1) { span_arm(&F, y, x0, x1); }
 #else
 #define draw_span draw_span_c
+NOINLINE void draw_span_affine(const active_face & F, int y, int x0, int x1);
 #endif
 
 #ifdef RENDER_LIGHT
@@ -816,8 +817,6 @@ NOINLINE void draw_span_lit(const active_face & F, int y, int x0, int x1) {
 	}
 }
 #endif
-
-NOINLINE void draw_span_affine(const active_face & F, int y, int x0, int x1);
 
 inline void draw_span_cmap(active_face & F, int y, int x0, int x1, int level) {
 #ifdef RENDER_LIGHT
@@ -1033,6 +1032,7 @@ NOINLINE bool setup_affine(active_face & F, int n) {
 	return true;
 }
 
+#ifndef SPAN_ARM
 NOINLINE void draw_span_affine(const active_face & F, int y, int x0, int x1) {
 	uint32_t uv = pack_uv(lin(F.au, x0, F.bu, y, F.cu), lin(F.av, x0, F.bv, y, F.cv));
 	const uint32_t duv = F.duv;
@@ -1042,6 +1042,7 @@ NOINLINE void draw_span_affine(const active_face & F, int y, int x0, int x1) {
 	TEXMASK;
 	PIXELS(x1 - x0);
 }
+#endif
 
 inline const uint8_t * panorama_row(int y) { return panorama->texels + sky_v[y] * map::sky_stride + sky_u; }
 
@@ -1060,6 +1061,24 @@ NOINLINE void draw_sky(int y, int s, int e) {
 		put(*p, row[*at++]);
 }
 
+// Work out how the face's texture lies on screen: once something of it is to be drawn.
+inline void make_ready(active_face & F) {
+#ifndef RENDER_DEPTH
+	if (F.flat)
+		setup_flat(F);
+	else
+#endif
+	if (!(F.mode & mode_affine) || !setup_affine(F, F.n)) {
+		F.mode &= ~mode_affine;
+		setup_face(F);
+	}
+#ifdef RENDER_DEPTH
+	if (depth_on)
+		setup_depth(F);
+#endif
+	TICK(prof_setup);
+}
+
 // Draw [s, e) of row y, all of it open.
 NOINLINE void draw_run(active_face & F, int y, int s, int e) {
 	TICK(prof_cover);
@@ -1068,22 +1087,8 @@ NOINLINE void draw_run(active_face & F, int y, int s, int e) {
 		TICK(prof_span);
 		return;
 	}
-	if (!F.ready) {
-#ifndef RENDER_DEPTH
-		if (F.flat)
-			setup_flat(F);
-		else
-#endif
-		if (!(F.mode & mode_affine) || !setup_affine(F, F.n)) {
-			F.mode &= ~mode_affine;
-			setup_face(F);
-		}
-#ifdef RENDER_DEPTH
-		if (depth_on)
-			setup_depth(F);
-#endif
-		TICK(prof_setup);
-	}
+	if (!F.ready)
+		make_ready(F);
 #ifdef RENDER_LIGHT
 	if (F.lm && !(F.mode & (mode_fog | mode_through)))
 		draw_span_lit(F, y, s, e);
@@ -1196,6 +1201,37 @@ NOINLINE void cover_rows(active_face & F, int y, int ye) {
 	}
 }
 
+#ifdef SPAN_ARM
+// cover_rows, by rows_arm where it can.
+inline void face_rows(active_face & F, int y, int ye) {
+	if (F.mode == mode_persp || F.mode == mode_affine) {
+		for (;; y++) { // to the first row any of it shows in, if there is one
+			if (y == ye)
+				return;
+			const scanline & L = lines[y];
+			if (L.n == line_full)
+				continue;
+			const int a = edges[0][y], b = edges[1][y];
+			const int xs = a < b ? a : b, xe = a < b ? b : a;
+			int i = 0;
+			while (i < L.n && L.e[i] <= xs)
+				i++;
+			if (i < L.n && xs < xe && L.s[i] < xe)
+				break;
+		}
+		make_ready(F);
+		const int far_rows = F.near_row < ye ? F.near_row : ye; // those no ground is nearer in
+		if (y < far_rows) {
+			rows_arm(&F, y, far_rows);
+			y = far_rows;
+		}
+	}
+	cover_rows(F, y, ye);
+}
+#else
+#define face_rows cover_rows
+#endif
+
 // --- clipping and projection -------------------------------------------------------------------
 
 // Signed distance to clip plane k (inside >= 0). 0 near, 1 left, 2 right, 3 top, 4 bottom, 5 far.
@@ -1301,18 +1337,19 @@ inline const view_vert & view_vertex(int vi) {
 struct face_consts_t {
 	view_vert * cache_tag; // where the first slot's tag is: its out, frame and id
 	uint32_t frame; // << 8
+	uint32_t own[2]; // face_verts_arm's
 	const int32_t * verts;
-	int32_t row[3][4]; // cR, cD, cF, each with cam_view's
+	int32_t forward[4], right[3], down[4]; // cF, cR (its middle one is always 0: no roll), cD, each with cam_view's
 	int32_t fy, cy, cb, far_z;
 	const int32_t * recip; // recip_tab less 256 entries: 1/x by its top 10 bits
 	int32_t fy_again, cy_16;
 	int32_t vh;
 } face_consts;
-extern "C" int face_verts_arm(const uint16_t * fv, int n, screen_pos * out, const face_consts_t * consts, int gone);
+extern "C" int face_verts_arm(const uint16_t * fv, int n, screen_pos * out, face_consts_t * consts, int gone);
 static_assert(sizeof(view_vert) == 24 && offsetof(view_vert, out) == 12 && offsetof(view_vert, frame) == 13 &&
                   offsetof(view_vert, id) == 14 && offsetof(view_vert, sx) == 16 && vcache_size == 4096 && near_z == 4 << 16 &&
-                  offsetof(face_consts_t, verts) == 8 && offsetof(face_consts_t, fy) == 60 && offsetof(face_consts_t, recip) == 76 &&
-                  offsetof(face_consts_t, vh) == 88 && max_rows == 160 && width == 120,
+                  offsetof(face_consts_t, verts) == 16 && offsetof(face_consts_t, fy) == 64 && offsetof(face_consts_t, recip) == 80 &&
+                  offsetof(face_consts_t, vh) == 92 && max_rows == 160 && width == 120,
               "face_arm.s reads them so");
 inline int face_verts(const uint16_t * fv, int n, int gone) { return face_verts_arm(fv, n, sv, &face_consts, gone); }
 #else
@@ -1339,11 +1376,14 @@ COLD void set_face_consts() {
 	c.frame = static_cast<uint32_t>(frame) << 8;
 	c.verts = verts;
 	for (int i = 0; i < 3; i++) {
-		c.row[0][i] = cR[i];
-		c.row[1][i] = cD[i];
-		c.row[2][i] = cF[i];
-		c.row[i][3] = cam_view[i];
+		c.forward[i] = cF[i];
+		c.down[i] = cD[i];
 	}
+	c.right[0] = cR[0];
+	c.right[1] = cR[2];
+	c.right[2] = cam_view[0];
+	c.down[3] = cam_view[1];
+	c.forward[3] = cam_view[2];
 	c.fy = c.fy_again = fy;
 	c.cy = cy;
 	c.cy_16 = cy << 16;
@@ -1628,7 +1668,7 @@ NOINLINE void draw_face(int fi, const uint16_t * fv = nullptr, int n = 0) { // n
 #endif
 	if ((f.flags & map::face_through) && !through_rows(F, y, ye))
 		return;
-	cover_rows(F, y, ye);
+	face_rows(F, y, ye);
 	TICK(prof_cover);
 }
 
@@ -2879,7 +2919,20 @@ COLD void render(pixel * target) {
 } // namespace renderer
 
 #ifdef SPAN_ARM
-// What span_arm.s needs of the renderer's own: recip_tab, inv_len, &fb. In IWRAM (.data).
-extern "C" const void * span_globals[3];
-const void * span_globals[3] = { renderer::recip_tab, renderer::inv_len, &renderer::fb };
+// What span_arm.s needs of the renderer's own. In IWRAM (.data).
+struct span_globals_t {
+	renderer::pixel ** fb;
+	renderer::scanline * lines;
+	uint8_t (*edges)[renderer::max_rows];
+	const int32_t * recip; // recip_tab less 256 entries: 1/x by its top 10 bits
+	const int32_t * inv_len; // and 16 entries
+	int * lines_left;
+	void (*slow)(renderer::active_face &, int, int, int);
+};
+static_assert(sizeof(renderer::scanline) == 25 && renderer::max_gaps == 12 && renderer::max_rows == 160 && renderer::width == 120 &&
+                  offsetof(span_globals_t, lines_left) == 20 && offsetof(span_globals_t, slow) == 24,
+              "span_arm.s reads them so");
+extern "C" span_globals_t span_globals;
+span_globals_t span_globals = { &renderer::fb, renderer::lines, renderer::edges, renderer::recip_tab - 256, renderer::inv_len + 16,
+	                            &renderer::lines_left, renderer::draw_span_c };
 #endif
