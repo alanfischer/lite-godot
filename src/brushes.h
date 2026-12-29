@@ -129,12 +129,14 @@ COLD_INLINE inline void find(const uint8_t * map) {
 			continue;
 		}
 		one & b = now.list[now.count++];
+		const one was = b;
 		b = one {};
 		b.is = &e[i];
 		b.shape = shape;
 		const int32_t here[3] = {};
 		put(b, here);
-		b.moved = true;
+		// A round of the same map begins again: what stands where it was last drawn hasn't moved.
+		b.moved = was.is != b.is || was.moved || (was.step[0] | was.step[1] | was.step[2]) || memcmp(was.at, b.at, sizeof b.at) != 0;
 		b.shown = shape->faces != 0;
 		b.solid = solid;
 		if (e[i].is("func_wall_toggle") && (e[i].number("spawnflags") & 1)) // starts off

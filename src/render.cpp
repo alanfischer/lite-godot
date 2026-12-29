@@ -1697,13 +1697,14 @@ bool box_occluded(const int16_t * mins, const int16_t * maxs) {
 // GoldSrc's way (R_DrawSolidClippedSubmodelPolygons), for all of them, moving or not: an entity is linked to the
 // leaves its box is in, and when the walk reaches one of those, the part of it in that leaf is
 // drawn, before anything farther. The part is what is left of its faces, cut by the planes of the tree that part its box
-// between the leaves; most are in one leaf, and nothing is cut. Cutting is slow, so it is done as an entity is linked, and
-// the pieces are kept until it moves. Its own faces go front to back by its own part of the tree. It
+// between the leaves; most are in one leaf, and nothing is cut. Cutting is slow, so the pieces of an entity at rest are
+// kept until it moves; while it moves, it is cut to a leaf as the walk reaches it, and only there; and out of view it is not
+// even linked anew. Its own faces go front to back by its own part of the tree. It
 // is drawn moved by moving the camera the other way: nothing below has to know.
 
 struct link {
 	uint16_t leaf, next;
-	uint16_t first, count; // its pieces in the leaf, from its entity's first
+	uint16_t first, count; // its pieces in the leaf, from its entity's first: once it is cut (brush_state)
 	uint8_t who; // brushes::now.list's, or the sprites
 };
 constexpr uint8_t sprites_here = 255;
@@ -1722,9 +1723,17 @@ constexpr uint8_t all_of_it = 0, to_cut = 255;
 piece pieces[max_pieces] EWRAM_BSS;
 int32_t piece_verts[max_piece_verts][3] EWRAM_BSS;
 int num_pieces EWRAM_BSS, num_piece_verts EWRAM_BSS;
+enum class cut : uint8_t {
+	never, // the map has just loaded: not linked yet
+	moving, // linked this frame: cut to each leaf as it is drawn there
+	at_rest, // it hasn't moved since: cut to all its leaves when it is next drawn
+	kept, // its pieces are here
+};
 struct brush_state {
 	int16_t top; // the node that first parts its box, or -1: it is in one leaf
 	uint16_t piece, num_pieces, vert, num_verts; // its own of those
+	cut as;
+	bool stale; // it has moved since it was linked
 };
 brush_state brush_of[brushes::max] EWRAM_BSS;
 
@@ -1985,23 +1994,50 @@ COLD void link_under(int n, int who) {
 	}
 	if (!~n) // in the solid
 		return;
-	if (link * k = add_link(~n, static_cast<uint8_t>(who)))
-		add_pieces(who, ~n, *k);
-	else
+	if (!add_link(~n, static_cast<uint8_t>(who)))
 		brushes::now.left_out++;
 }
 
-// Those that have moved, or are new, linked where they are now, their pieces after everyone else's: so that what keeps
-// moving is last, and leaves little to close up over.
+// Entity who's pieces, none yet, will go after everyone else's.
+COLD void begin_pieces(int who) {
+	brush_state & s = brush_of[who];
+	s.piece = static_cast<uint16_t>(num_pieces);
+	s.vert = static_cast<uint16_t>(num_piece_verts);
+	s.num_pieces = s.num_verts = 0;
+}
+
+// Entity who cut to every leaf it is linked to, to keep.
+COLD void keep_pieces(int who) {
+	begin_pieces(who);
+	for (const uint16_t head : link_at)
+		for (int k = head; k != no_link; k = links[k].next)
+			if (links[k].who == who)
+				add_pieces(who, links[k].leaf, links[k]);
+	brush_of[who].as = cut::kept;
+}
+
+// Those that have moved, or are new, linked where they are now, if they could be seen there: till then their old links
+// do no harm, as hidden() tests the box where it is now. All are cut as the map loads, so that left_out tells whether
+// there is room for them.
 COLD void link_moved() {
 	for (int i = 0; i < brushes::now.count; i++) {
 		brushes::one & b = brushes::now.list[i];
-		if (!b.moved || !b.shape->faces) // hidden or not: it can be shown at any time
+		if (!b.shape->faces)
 			continue;
-		b.moved = false;
 		brush_state & s = brush_of[i];
-		if (s.num_pieces) {
+		const bool loading = s.as == cut::never;
+		s.stale = s.stale || b.moved || loading;
+		b.moved = false;
+		if (!s.stale) {
+			if (s.as == cut::moving)
+				s.as = cut::at_rest;
+			continue;
+		}
+		if (!loading && (!b.shown || box_culled(box_planes, b.mins, 31) < 0))
+			continue;
+		if (!loading)
 			drop_links(-1, static_cast<uint8_t>(i));
+		if (s.num_pieces) {
 			const int piece_end = s.piece + s.num_pieces, vert_end = s.vert + s.num_verts;
 			memmove(pieces + s.piece, pieces + piece_end, (num_pieces - piece_end) * sizeof pieces[0]);
 			memmove(piece_verts + s.vert, piece_verts + vert_end, (num_piece_verts - vert_end) * sizeof piece_verts[0]);
@@ -2013,8 +2049,10 @@ COLD void link_moved() {
 					o.vert = static_cast<uint16_t>(o.vert - s.num_verts);
 				}
 		}
-		s = { -1, static_cast<uint16_t>(num_pieces), 0, static_cast<uint16_t>(num_piece_verts), 0 };
+		s = { -1, 0, 0, 0, 0, cut::moving, false };
 		link_under(0, i);
+		if (loading)
+			keep_pieces(i);
 	}
 }
 
@@ -2125,7 +2163,7 @@ COLD bool hidden(int who) {
 // The walk is at leaf l, which something is linked to: the entities in it, nearest first, and the sprites.
 COLD void leaf_here(int l) {
 	constexpr int most = 16;
-	const link * here[most];
+	link * here[most];
 	int n = 0;
 	bool sprites = false;
 	const uint8_t tests = occ_tests; // these don't count toward the walk's own
@@ -2137,7 +2175,7 @@ COLD void leaf_here(int l) {
 			sprites = leaf_reached != nullptr;
 			continue;
 		}
-		if (brushes::now.list[who].shown && links[k].count && n < most && !hidden(who))
+		if (brushes::now.list[who].shown && (links[k].count || brush_of[who].as != cut::kept) && n < most && !hidden(who))
 			here[n++] = &links[k];
 	}
 	occ_tests = tests;
@@ -2150,7 +2188,21 @@ COLD void leaf_here(int l) {
 		brush_next = &brushes::now.list[here[first]->who];
 		if (sprites)
 			leaf_reached(l);
+		const int who = here[first]->who;
+		brush_state & s = brush_of[who];
+		if (s.as == cut::at_rest)
+			keep_pieces(who);
+		const bool moving = s.as == cut::moving;
+		if (moving) {
+			begin_pieces(who);
+			add_pieces(who, l, *here[first]);
+		}
 		draw_brush(*here[first]);
+		if (moving) { // its next leaf's go in their place
+			num_pieces = s.piece;
+			num_piece_verts = s.vert;
+			s.num_pieces = s.num_verts = 0;
+		}
 		here[first] = here[--n];
 	}
 	brush_next = nullptr;
