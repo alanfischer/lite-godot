@@ -355,12 +355,12 @@ bool frame() {
 	else
 		walk::eye_between(a, view.pos);
 
-	renderer::pixel * const fb = platform::frame();
 	int shown;
 	renderer::set_sky_time(ticks_so_far);
 	renderer::aim(view); // for the sprites to be placed by
 	const sprites::item * const items = app::sprites(view.pos, a, shown);
 	sprites_ahead(items, shown);
+	renderer::pixel * const fb = platform::frame(); // no sooner: it may wait for the screen
 	uint32_t t0r = ticks();
 	brushes::draw_between(a, 1);
 	renderer::render(fb);
