@@ -123,7 +123,7 @@ COLD int fog_level_at(int32_t z) {
 // On the GBA the two lines are ARM (ground_arm.s): the same pixels as the C below.
 #define GROUND_ARM 1
 #endif
-#define LINE_CODE IWRAM_CODE
+#define LINE_CODE IWRAM_DRAW
 
 #if defined(RENDER_DEPTH) && defined(GROUND_ARM)
 #error "RENDER_DEPTH is in the C ground loops only"
@@ -244,11 +244,32 @@ struct line_args {
 	uint8_t * ybuf;
 	const uint8_t * near; // near_w less ybuf's address / 4: a column's cells are at this + its ybuf byte's / 4
 	uint32_t w; // the ground draws over the BSP in a cell whose near_w less 1 (0 wraps) is this or less: its own less 2
+	const uint8_t * tops; // for pairs: ybuf less twice the address in ybuf's place
 };
-static_assert(offsetof(line_args, near) == 40 && offsetof(line_args, w) == 44 && renderer::near_stride == 32,
+static_assert(offsetof(line_args, near) == 40 && offsetof(line_args, w) == 44 && offsetof(line_args, tops) == 48 && renderer::near_stride == 32,
               "ground_arm.s reads line_args at fixed offsets, and near_w's rows by a shift");
 extern "C" void ground_line_arm(const line_args * L);
 extern "C" void ground_pairs_arm(const line_args * L);
+
+// Drawing by pairs of columns, the lower of each pair's two tops, a byte a pair: ybuf's own are then as they
+// were before the first such line, till pair_tops_with lowers them to these. They end at a multiple of 64.
+constexpr int num_pairs = 60;
+static_assert(renderer::width == 2 * num_pairs);
+alignas(64) uint8_t pair_room[64] IWRAM_ROWS;
+uint8_t * const pair_tops = pair_room + 64 - num_pairs;
+IWRAM_DRAW void pair_tops_with(bool up) { // from ybuf, or back into it
+	const uint8_t * const end = pair_tops + num_pairs;
+	uint8_t * two = ybuf;
+	for (uint8_t * p = pair_tops; p != end; p++, two += 2) {
+		if (up)
+			*p = two[0] > two[1] ? two[0] : two[1];
+		const uint8_t top = *p;
+		if (two[0] > top)
+			two[0] = top;
+		if (two[1] > top)
+			two[1] = top;
+	}
+}
 #else
 // One line of constant depth across the columns. u, v: the first column's sample, in cells,
 // Q16; du, dv a column's step. a - h * b is the row of height byte h, Q12.
@@ -329,7 +350,7 @@ LINE_CODE void line_pairs(
 
 // The sky: whatever is still undrawn above each column's ground, from row top down. (Above
 // top no column has ground, and render.cpp fills the sky there from its undrawn runs.)
-IWRAM_CODE void sky(renderer::pixel * fb, int top) {
+IWRAM_DRAW void sky(renderer::pixel * fb, int top) {
 	int low = top;
 	for (int x = 0; x < renderer::width; x++)
 		low = ybuf[x] > low ? ybuf[x] : low;
@@ -454,7 +475,7 @@ COLD bool watch(int32_t z, uint8_t * out, int x0, int x1) {
 COLD void unwatch() { num_watched = 0; }
 
 #ifndef RENDER_DEPTH
-COLD void look(const int32_t cam[3], int yaw, int cy) {
+SMALL IWRAM_CODE void look(const int32_t cam[3], int yaw, int cy) {
 	const int32_t cell = g->cell >> 16, side = cell << block_bits; // a block's side, map units
 	const int32_t radius = (side * 3) >> 2; // over half its diagonal
 	const int32_t fx = sin_q14[yaw & 1023], fy_ = -sin_q14[(yaw & 1023) + 256]; // forward, in the grid
@@ -515,7 +536,7 @@ COLD int reach(int32_t z) {
 }
 #endif
 
-IWRAM_CODE int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy, bool open) {
+SMALL IWRAM_DRAW int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy, bool open) {
 	stats = draw_stats {};
 	if (!g)
 		return 0;
@@ -543,14 +564,22 @@ IWRAM_CODE int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy,
 	const int32_t ic = g->inv_cell, icx = g->inv_cell / (renderer::width / 2);
 	int32_t eye = (cam[1] - g->base) >> 16; // map units above height 0
 	int32_t hstep = g->step >> 16;
+#ifdef GROUND_ARM
+	bool paired = false; // the lines are drawn by pairs now: far ones
+#endif
 	for (int i = 0; i < num_steps; i++) {
 #ifndef RENDER_DEPTH
 		if (!open && step_w[i] <= renderer::far_w)
 			break;
 #endif
 		int32_t z = step_z[i], ys = step_ys[i];
-		if (next < num_watched)
+		if (next < num_watched && watches[watch_order[next]].z <= z) {
+#ifdef GROUND_ARM
+			if (paired)
+				pair_tops_with(false);
+#endif
 			next = keep_tops(next, z);
+		}
 		const int32_t a = (cy << ys_bits) + eye * ys;
 #ifdef RENDER_DEPTH
 		line_depth = static_cast<depth_t>(renderer::depth_k / z);
@@ -568,7 +597,7 @@ IWRAM_CODE int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy,
 		int32_t v = cv + mul_shift(z * (fyw - ry), ic, 22) + dv / 2;
 #ifdef GROUND_ARM
 		line_args L = { fb, u, v, du, dv, a, hstep * ys, step_cmap[i], cells, ybuf,
-			            renderer::near_w - (reinterpret_cast<uint32_t>(ybuf) >> 2), step_w[i] - 2u };
+			            renderer::near_w - (reinterpret_cast<uint32_t>(ybuf) >> 2), step_w[i] - 2u, nullptr };
 		if (z < pairs_z)
 			ground_line_arm(&L);
 		else {
@@ -576,6 +605,12 @@ IWRAM_CODE int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy,
 			L.v += dv / 2;
 			L.du *= 2;
 			L.dv *= 2;
+			if (!paired)
+				pair_tops_with(true);
+			paired = true;
+			L.ybuf = pair_tops;
+			L.near = renderer::near_w - (reinterpret_cast<uint32_t>(pair_tops) >> 1);
+			L.tops = ybuf - 2 * reinterpret_cast<uint32_t>(pair_tops);
 			ground_pairs_arm(&L);
 		}
 #else
@@ -585,6 +620,10 @@ IWRAM_CODE int draw(renderer::pixel * fb, const int32_t cam[3], int yaw, int cy,
 			line_pairs(fb, u + du / 2, v + dv / 2, 2 * du, 2 * dv, a, hstep * ys, step_cmap[i]);
 #endif
 	}
+#ifdef GROUND_ARM
+	if (paired)
+		pair_tops_with(false);
+#endif
 	keep_tops(next, INT32_MAX); // past the last line: all the ground is nearer
 	stats.steps = num_steps;
 	int top = vh;

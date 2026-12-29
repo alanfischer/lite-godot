@@ -37,8 +37,12 @@ struct screen_switch {
 };
 inline volatile screen_switch screens { 4 | 0x400, 0, -1, 0 };
 
-// Cart timings: ROM 3/1 wait states with the prefetch buffer on, as carts run.
-inline void set_cart_timing() { REG_WAITCNT = 0x4317; }
+// Cart timings: ROM 3/1 wait states with the prefetch buffer on, as carts run. A flashcart with slow memory
+// may not let them be set, and stays at 4/2 (0x4000: SuperFW's): build with that to time what it does.
+#ifndef CART_TIMING
+#define CART_TIMING 0x4317
+#endif
+inline void set_cart_timing() { REG_WAITCNT = CART_TIMING; }
 
 // Timers 2 and 3 cascaded into a 32-bit count of CPU cycles.
 inline void start_cycle_counter() {

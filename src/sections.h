@@ -6,14 +6,20 @@
 #define EWRAM_BSS __attribute__((section(".ewram_bss")))
 #define EWRAM_INLINE __attribute__((section(".ewram_bss.inline"))) // for an inline variable: a section of its own kind
 #define IWRAM_DATA __attribute__((section(".iwram_data")))
+#define IWRAM_ROWS __attribute__((section(".iwram_rows"))) // only while the renderer draws (gba.ld)
+#define IWRAM_DRAW __attribute__((target("arm"), section(".iwram_draw"), noinline)) // the same, as IWRAM_ROWS
 #define IWRAM_CODE __attribute__((target("arm"), section(".iwram"), noinline)) // ARM, in Thumb files too
+#define SMALL __attribute__((optimize("Os"))) // where IWRAM is wanted more than the time
 #define COLD __attribute__((section(".rom_text"), noinline)) // run once a frame or less: ROM
 #define COLD_INLINE __attribute__((section(".rom_text.inline"), noinline)) // the same, for an inline function
 #else
 #define EWRAM_BSS
 #define EWRAM_INLINE
 #define IWRAM_DATA
+#define IWRAM_ROWS
 #define IWRAM_CODE __attribute__((noinline))
+#define IWRAM_DRAW __attribute__((noinline))
+#define SMALL
 #define COLD
 #define COLD_INLINE
 #endif

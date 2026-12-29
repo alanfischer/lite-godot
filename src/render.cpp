@@ -224,7 +224,7 @@ struct scanline {
 	uint8_t n;
 	uint8_t s[max_gaps], e[max_gaps];
 };
-scanline lines[max_rows] IWRAM_DATA;
+scanline lines[max_rows] IWRAM_ROWS;
 int lines_left;
 
 // A face's edges per row, those that go down and those that go up: the first pixel column at or right of the edge,
@@ -861,7 +861,7 @@ inline void draw_span_cmap(active_face & F, int y, int x0, int x1, int level) {
 // all of it. In ROM.
 constexpr int fog_step = 2;
 void draw_span_through(const active_face & F, int y, int x0, int x1);
-COLD void draw_span_fog(active_face & F, int y, int x0, int x1) {
+IWRAM_DRAW void draw_span_fog(active_face & F, int y, int x0, int x1) {
 	if (F.mode & mode_through) { // here, so that the hot draw_run has one test less
 		draw_span_through(F, y, x0, x1);
 		return;
@@ -1886,7 +1886,7 @@ inline int view_planes() { return far_z == INT32_MAX ? 15 : 31; }
 // no row in that rectangle has an undrawn run in its columns. Front to back, everything drawn
 // so far is nearer than anything in the box, so a hidden box can be skipped whole. Not inlined:
 // in walk it would nearly double the stack each level of the tree takes.
-bool box_occluded(const int16_t * mins, const int16_t * maxs) {
+IWRAM_DRAW bool box_occluded(const int16_t * mins, const int16_t * maxs) {
 	int32_t c[3], e[3];
 	for (int i = 0; i < 3; i++) {
 		c[i] = ((static_cast<int32_t>(mins[i]) + maxs[i]) << 15) - cam[i]; // Q16, from the camera
@@ -2574,7 +2574,7 @@ NOINLINE void fill_gaps(int y0, int y1, int index) {
 
 // Paint the sky where nothing covered it in rows y0 to y1, on a map with ground: the panorama's rows of
 // one colour, those by the horizon, as fill_gaps does.
-COLD void paint_sky(int y0, int y1) {
+IWRAM_DRAW void paint_sky(int y0, int y1) {
 	for (; panorama && y0 < y1 && sky_v[y0] >= panorama->plain; y0++) {
 		const scanline & L = lines[y0];
 		if (L.n != line_full)
@@ -2755,6 +2755,37 @@ COLD bool reached(const int32_t pos[3]) {
 	}
 	return !brushes::before(eye, lo, hi, at, at);
 }
+// The first part of IWRAM is the drawing's (lines, span_arm.s and the others) only while a frame is drawn,
+// till the last of its kept faces is: the rest of the time it is the physics' (gba.ld). DMA 3 brings
+// the physics from the cartridge, then what they were over of the drawing's code; lines, first, need nothing put
+// back: open_lines starts them afresh.
+#ifdef __arm__
+} // namespace renderer
+extern "C" const uint8_t __load_start_iwram_draw[], __load_start_iwram_physics[];
+extern "C" uint8_t __iwram_physics_start[], __iwram_physics_end[], __draw_code_start[], __draw_code_end[];
+namespace renderer {
+bool drawing_in EWRAM_BSS; // whose it is now
+COLD void drawing_code(bool in) {
+	if (in == drawing_in)
+		return;
+	drawing_in = in;
+	const uint8_t * from = __load_start_iwram_physics;
+	uint8_t * to = __iwram_physics_start, * end = __iwram_physics_end;
+	if (in) {
+		from = __load_start_iwram_draw + (__draw_code_start - to);
+		to = __draw_code_start;
+		end = end < __draw_code_end ? end : __draw_code_end;
+	}
+	if (to >= end)
+		return;
+	volatile uint32_t * dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
+	dma3[0] = reinterpret_cast<uint32_t>(from);
+	dma3[1] = reinterpret_cast<uint32_t>(to);
+	dma3[2] = 0x84000000u | static_cast<uint32_t>(end - to) >> 2; // enable, 32 bit
+}
+#else
+inline void drawing_code(bool) {}
+#endif
 COLD void through_later(bool on) { kept_wait = on; }
 COLD int through_count() { return num_kept; }
 COLD void draw_through(int left) {
@@ -2777,6 +2808,8 @@ COLD void draw_through(int left) {
 		for (int y = k.y0; y < k.y1; y++)
 			lines[y].n = line_full;
 	}
+	if (!num_kept)
+		drawing_code(false);
 }
 // In IWRAM, as the walk is.
 bool open_mask(int x0, int x1, int y0, int y1, uint32_t * out) {
@@ -2937,6 +2970,7 @@ COLD void render(pixel * target) {
 	memset(brush_hidden, 0, sizeof brush_hidden);
 	num_kept = kept_used = 0;
 	keeping = true;
+	drawing_code(true);
 	set_face_consts(); // after the frame's number, and aim()
 	open_lines();
 	for (int i = frame % occ_turns; i < max_nodes / 8; i += occ_turns)
@@ -2965,7 +2999,7 @@ COLD void render(pixel * target) {
 	if (num_kept) // draw_through opens the rows of each
 		for (int y = 0; y < vh; y++)
 			lines[y].n = line_full;
-	if (!kept_wait)
+	if (!kept_wait || !num_kept)
 		draw_through(0);
 	TICK(prof_ground);
 }

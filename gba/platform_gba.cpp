@@ -51,13 +51,24 @@ enum key_bits {
 // interrupt show it (gba::screens) and goes on to the next at once, with no wait for the blank,
 // where there is a buffer free. In the half-rows view there are four: each page's top and bottom
 // 80 rows, the bottom shown by BG2's reference row. The other views, and the pictures, fill a page,
-// so there are two, and queue() waits for the one it queued to be shown before drawing over the
-// other.
+// so there are two, and the one queued has to be shown before the other can be drawn over: hidden() waits
+// for that, not queue(), so that the world's ticks, which come first, have the time.
 int buffers = 2; // 2 or 4
-int drawing = 1; // the buffer drawn into
+int drawing = 1; // the buffer drawn into, or -1 till hidden() finds the next
 uint16_t * page(int p) { return reinterpret_cast<uint16_t *>(0x06000000 + p * 0xA000); }
 uint16_t * buffer(int b) { return buffers == 4 ? page(b >> 1) + (b & 1) * 80 * renderer::width : page(b); }
-uint16_t * hidden() { return buffer(drawing); }
+// The buffer to draw: one neither on the screen nor queued, once there is one.
+uint16_t * hidden() {
+	while (drawing < 0) {
+		REG_IME = 0;
+		const int shown = gba::screens.shown, queued = gba::screens.queued;
+		REG_IME = 1;
+		for (int b = 0; b < buffers && drawing < 0; b++)
+			if (b != shown && b != queued)
+				drawing = b;
+	}
+	return buffer(drawing);
+}
 uint16_t dispcnt_of(int b) { return static_cast<uint16_t>(4 | 0x400 | ((buffers == 4 ? b >> 1 : b) ? 0x10 : 0)); } // mode 4, BG2
 int32_t bg2y_of(int b) { return buffers == 4 && (b & 1) ? 80 << 8 : 0; }
 uint16_t display() { return dispcnt_of(gba::screens.shown); }
@@ -67,30 +78,21 @@ void wait_vblank() {
 	while (REG_VCOUNT < 160) {
 	}
 }
-// The buffer drawn shown at the next vertical blank (in place of one queued and not yet shown), and
-// the next to draw: one neither on the screen nor queued.
+// The buffer drawn shown at the next vertical blank, in place of one queued and not yet shown.
 void queue() {
+	if (drawing < 0)
+		return; // nothing drawn since the last
 	REG_IME = 0;
 	gba::screens.dispcnt = dispcnt_of(drawing);
 	gba::screens.bg2y = bg2y_of(drawing);
 	gba::screens.queued = static_cast<int8_t>(drawing);
 	REG_IME = 1;
-	for (;;) {
-		REG_IME = 0;
-		const int shown = gba::screens.shown, queued = gba::screens.queued;
-		REG_IME = 1;
-		for (int b = 0; b < buffers; b++)
-			if (b != shown && b != queued) {
-				drawing = b;
-				return;
-			}
-	}
+	drawing = -1;
 }
 // The buffer drawn, on the screen when this returns.
 [[maybe_unused]] void flip() {
-	const int drawn = drawing;
 	queue();
-	while (gba::screens.shown != drawn) {
+	while (gba::screens.queued >= 0) {
 	}
 }
 // n buffers, the first on the screen now (the interrupt's queue emptied), the second to draw.

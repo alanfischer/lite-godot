@@ -20,6 +20,14 @@ start:
     ldr     r1, =__iwram_start
     ldr     r2, =__iwram_end
     bl      copy
+    ldr     r0, =__load_start_iwram_draw      @ the part they take turns in: all the drawing's
+    ldr     r1, =__iwram_physics_start
+    ldr     r2, =__draw_code_end
+    bl      copy
+    ldr     r0, =__load_start_iwram_physics   @ and the physics over it, which render.cpp's
+    ldr     r1, =__iwram_physics_start        @ drawing_code puts away and back
+    ldr     r2, =__iwram_physics_end
+    bl      copy
     ldr     r0, =__ewram_lma
     ldr     r1, =__ewram_start
     ldr     r2, =__ewram_end

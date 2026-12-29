@@ -256,6 +256,27 @@ IWRAM_CODE void draw_columns(
 	}
 }
 
+// Row y of a glow, columns [xa, xb): its light added to what the mask has open. Like pixels side by side are
+// looked up once.
+IWRAM_CODE void light_row(const plot_base & at, int y, int xa, int xb, int r, int g, int b) {
+	const uint16_t * const colours = pal;
+	const uint32_t * const mask = at.mask + (y - at.y0) * mask_words;
+	const uint8_t * const tops = at.tops - at.x0;
+	uint16_t * const row = at.fb + y * renderer::width;
+	uint32_t last = 256;
+	uint16_t sum = 0;
+	for (int x = xa; x < xb; x++) {
+		if (y >= tops[x] || !(mask[x >> 5] >> (x & 31) & 1))
+			continue;
+		const uint32_t under = row[x] & 0xFF;
+		if (under != last) {
+			last = under;
+			sum = renderer::pixel_of(static_cast<uint32_t>(lit(colours[under], r, g, b)));
+		}
+		row[x] = sum;
+	}
+}
+
 // A round spot (a bolt, a rock, a burst), its centre and radius place_spot's square's: each row's
 // span in the circle, through the mask, in one colour or (a glow) its light added.
 void draw_spot(const plot_base & base, const sprites::placed & at, int x0, int x1, int y0, int y1, int index, int r, int g,
@@ -263,20 +284,24 @@ void draw_spot(const plot_base & base, const sprites::placed & at, int x0, int x
 	const int cx = static_cast<int>((at.left + at.cw / 2) >> 16), cy = static_cast<int>((at.top + at.ch / 2) >> 16);
 	const int rad = static_cast<int>(at.cw >> 17) > 1 ? static_cast<int>(at.cw >> 17) : 1;
 	plot_base p = base;
+	int w = 0; // the row's half width: the last's, a little more or less
 	for (int y = y0; y < y1; y++) {
 		const int dy = y - cy;
-		int w = 0;
+		while (w && w * w + dy * dy >= rad * rad)
+			w--;
 		while ((w + 1) * (w + 1) + dy * dy < rad * rad)
 			w++;
 		if (dy * dy >= rad * rad)
 			continue;
 		const int xa = cx - w > x0 ? cx - w : x0, xb = cx + w + 1 < x1 ? cx + w + 1 : x1;
+		if (glow) {
+			light_row(base, y, xa, xb, r, g, b);
+			continue;
+		}
 		for (int x = xa; x < xb; x++) {
 			p.column(x);
-			if (!p.open_at(y))
-				continue;
-			uint16_t & o = p.col[y * renderer::width];
-			o = renderer::pixel_of(static_cast<uint32_t>(glow ? lit(pal[o & 0xFF], r, g, b) : index));
+			if (p.open_at(y))
+				p.col[y * renderer::width] = renderer::pixel_of(static_cast<uint32_t>(index));
 		}
 	}
 }
