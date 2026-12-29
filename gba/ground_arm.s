@@ -13,7 +13,7 @@
 @ A pixel the BSP drew is drawn over if its cell's near_w byte, less 1, is w or less (put() in ground.cpp).
 @ The byte is at near + (its column's ybuf address >> 2) + (its row >> 2) * 32.
 
-    .section .iwram, "ax", %progbits
+    .section .iwram_draw, "ax", %progbits
     .arm
     .align  2
 
@@ -51,25 +51,29 @@
     cmp     lr, #0
     bne     3f
     strh    r12, [r0]
-2:  subs    r11, r11, #1
+    subs    r11, r11, #1
     bne     1b
     b       \next
-3:  push    {r1, r2}                @ the BSP's
+3:  push    {r1-r4}                 @ the BSP's: the rows from here on, looking at each
+    ldr     r3, [sp, #20]           @ near
+    sub     r2, r9, #1
+    add     r2, r3, r2, lsr #2      @ its bytes' column
+    ldr     r3, [sp, #24]           @ w
     ldrb    r1, [r9, #-1]           @ the row: the new top + rows left - 1
     add     r1, r1, r11
     sub     r1, r1, #1
-    mov     r1, r1, lsr #2
-    sub     r2, r9, #1
-    mov     r2, r2, lsr #2
-    add     r1, r2, r1, lsl #5
-    ldr     r2, [sp, #12]
-    ldrb    r1, [r2, r1]
-    sub     r1, r1, #1              @ 0, always nearer, wraps
-    ldr     r2, [sp, #16]
-    cmp     r1, r2
-    strlsh  r12, [r0]
-    pop     {r1, r2}
-    b       2b
+4:  cmp     lr, #0
+    movne   r4, r1, lsr #2
+    ldrneb  r4, [r2, r4, lsl #5]
+    subne   r4, r4, #1              @ 0, always nearer, wraps
+    cmpne   r4, r3
+    strlsh  r12, [r0]               @ undrawn, or farther
+    sub     r1, r1, #1
+    subs    r11, r11, #1
+    ldrneh  lr, [r0, #-240]!
+    bne     4b
+    pop     {r1-r4}
+    b       \next
 .endm
 
     .global ground_line_arm
@@ -165,9 +169,9 @@ ground_pairs_arm:
     cmp     lr, #0
     streq   r12, [r0]
     bne     3f
-2:  subs    r11, r11, #1
+    subs    r11, r11, #1
     bne     1b
-    ldr     lr, [sp, #12]           @ each column's top comes up to the row, if it was below it
+2: ldr     lr, [sp, #12]           @ each column's top comes up to the row, if it was below it
     ldrb    r0, [r9, #-2]
     cmp     r0, lr
     strgtb  lr, [r9, #-2]
@@ -175,28 +179,35 @@ ground_pairs_arm:
     cmp     r0, lr
     strgtb  lr, [r9, #-1]
     b       .Lpnext
-3:  push    {r1, r2, r3}            @ a column drawn, or both
-    ldr     r1, [sp, #24]
-    add     r1, r1, r11             @ the row + 1
-    sub     r3, r1, #1
-    mov     r3, r3, lsr #2
+3:  push    {r1-r6}                 @ a column drawn, or both: the rows from here on, looking at each
+    ldr     r3, [sp, #28]           @ near
     sub     r2, r9, #2
-    mov     r2, r2, lsr #2
-    add     r2, r2, r3, lsl #5
-    ldr     r3, [sp, #16]
-    ldrb    r2, [r3, r2]
-    sub     r2, r2, #1
-    ldr     r3, [sp, #20]
-    cmp     r2, r3
-    movhi   r1, #255                @ the BSP is nearer: under no column's top
+    add     r2, r3, r2, lsr #2      @ its bytes' column
+    ldr     r3, [sp, #32]           @ w
+    ldr     r1, [sp, #36]
+    add     r1, r1, r11             @ the row + 1
+    ldrb    r4, [r9, #-2]           @ the columns' tops
+    ldrb    r5, [r9, #-1]
+4:  cmp     lr, #0
+    streq   r12, [r0]
+    beq     5f
+    sub     r6, r1, #1
+    mov     r6, r6, lsr #2
+    ldrb    r6, [r2, r6, lsl #5]
+    sub     r6, r6, #1
+    cmp     r6, r3
+    movls   r6, r1
+    movhi   r6, #255                @ the BSP is nearer: under no column's top
     tst     lr, #0xFF               @ each column, if it is 0 (ls: Z), or the BSP's, the row over
-    ldrneb  r2, [r9, #-2]           @ the column's top, and farther
-    cmpne   r1, r2
+    cmpne   r6, r4                  @ the column's top, and farther
     strlsh  r12, [r0]
     tst     lr, #0xFF0000
-    ldrneb  r2, [r9, #-1]
-    cmpne   r1, r2
+    cmpne   r6, r5
     strlsh  r12, [r0, #2]
-    pop     {r1, r2, r3}
+5:  sub     r1, r1, #1
+    subs    r11, r11, #1
+    ldrne   lr, [r0, #-240]!
+    bne     4b
+    pop     {r1-r6}
     b       2b
     .size   ground_pairs_arm, . - ground_pairs_arm
