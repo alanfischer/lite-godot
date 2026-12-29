@@ -187,7 +187,10 @@ uint8_t face_gone[max_faces] EWRAM_BSS;
 #define OCC_MIN_FACES 32
 #endif
 uint8_t occ_worth[max_nodes / 8] EWRAM_BSS;
-uint8_t occ_wait EWRAM_BSS; // frames left without occlusion tests (box_occluded)
+// Bit n: node n is due one. What is in sight mostly stays so: a node found not hidden is let be till its turn comes round, an
+// eighth of them each frame. One found hidden is tested each time.
+uint8_t occ_due[max_nodes / 8] EWRAM_BSS;
+constexpr int occ_turns = 8;
 uint8_t leaf_watch[max_leaves / 8] EWRAM_BSS; // bit l: something is linked to leaf l, so call leaf_here when the walk reaches it
 
 // A vertex transformed this frame. A map can have more vertices than the cache has room for
@@ -215,7 +218,6 @@ struct scanline {
 };
 scanline lines[max_rows] IWRAM_DATA;
 int lines_left;
-bool occ_on; // something is drawn this frame, and occlusion tests are on (occ_wait)
 
 // A face's edges per row, those that go down and those that go up: the first pixel column at or right of the edge.
 #ifdef __arm__
@@ -1078,7 +1080,6 @@ NOINLINE void draw_run(active_face & F, int y, int s, int e) {
 			setup_depth(F);
 #endif
 		TICK(prof_setup);
-		occ_on = !occ_wait;
 	}
 #ifdef RENDER_LIGHT
 	if (F.lm && !(F.mode & (mode_fog | mode_through)))
@@ -1694,7 +1695,39 @@ struct box_plane {
 	int32_t n[3], d;
 	uint8_t far[3], near[3]; // the box's corners farthest in and farthest out, as indices into mins, maxs
 };
+#ifdef __arm__
+// What walk_arm.s needs of the frame and the map, in one place.
+struct walk_consts_t {
+	box_plane box[5];
+	int32_t cam_q4[3];
+	const map::node * nodes;
+	const uint8_t * node_frame;
+	const map::leaf * leaves;
+	const uint8_t * leaf_frame;
+	const map::plane * planes;
+	const map::face * faces;
+	uint8_t * face_frame;
+	const uint16_t * marks;
+	const uint8_t * leaf_watch;
+	const uint8_t * occ_due;
+	const int * lines_left;
+	void (*draw_face)(int, const uint16_t *, int);
+	void (*leaf_here)(int);
+	bool (*node_hidden)(int);
+	int (*node_side)(int);
+	uint32_t vis_frame, frame;
+	uint32_t cur, sp; // its own
+} walk_consts;
+static_assert(sizeof(box_plane) == 24 && offsetof(walk_consts_t, cam_q4) == 120 && offsetof(walk_consts_t, nodes) == 132 &&
+                  offsetof(walk_consts_t, planes) == 148 && offsetof(walk_consts_t, leaf_watch) == 164 &&
+                  offsetof(walk_consts_t, lines_left) == 172 && offsetof(walk_consts_t, node_side) == 188 &&
+                  offsetof(walk_consts_t, sp) == 204 && offsetof(map::node, mins) == 6 && offsetof(map::node, firstface) == 18 &&
+                  offsetof(map::leaf, mins) == 4 && offsetof(map::leaf, firstmark) == 16 && offsetof(map::face, side) == 2,
+              "walk_arm.s reads them so");
+constexpr box_plane (&box_planes)[5] = walk_consts.box;
+#else
 box_plane box_planes[5];
+#endif
 constexpr int32_t box_slack = 1 << 15;
 
 COLD void set_box_planes(const int32_t (&frustum)[5][3]) {
@@ -1720,6 +1753,9 @@ COLD void set_box_planes(const int32_t (&frustum)[5][3]) {
 // Test the box (mins, then maxs) against the frustum's planes in mask (bit k: plane k; 4 is the
 // far plane). Returns -1 if it is wholly outside one of them, else mask without the planes it is
 // wholly inside: those need no test for anything inside the box.
+#ifdef __arm__ // for the brush entities: walk_arm.s has its own
+COLD
+#endif
 int box_culled(const box_plane * b, const int16_t * box_at, int mask) {
 	// Out of the cartridge once: each plane reads every side.
 	const int32_t box[6] = { box_at[0], box_at[1], box_at[2], box_at[3], box_at[4], box_at[5] };
@@ -1740,12 +1776,7 @@ int box_culled(const box_plane * b, const int16_t * box_at, int mask) {
 // no row in that rectangle has an undrawn run in its columns. Front to back, everything drawn
 // so far is nearer than anything in the box, so a hidden box can be skipped whole. Not inlined:
 // in walk it would nearly double the stack each level of the tree takes.
-// When a frame's tests find nothing hidden, the next occ_rest frames make none.
-constexpr int occ_rest = 7, occ_enough = 4;
-uint8_t occ_tests EWRAM_BSS;
 bool box_occluded(const int16_t * mins, const int16_t * maxs) {
-	occ_tests++;
-
 	int32_t c[3], e[3];
 	for (int i = 0; i < 3; i++) {
 		c[i] = ((static_cast<int32_t>(mins[i]) + maxs[i]) << 15) - cam[i]; // Q16, from the camera
@@ -2265,7 +2296,6 @@ COLD void leaf_here(int l) {
 	link * here[most];
 	int n = 0;
 	bool sprites = false;
-	const uint8_t tests = occ_tests; // these don't count toward the walk's own
 	for (int k = link_at[l % link_buckets]; k != no_link; k = links[k].next) {
 		if (links[k].leaf != l)
 			continue;
@@ -2277,7 +2307,6 @@ COLD void leaf_here(int l) {
 		if (brushes::now.list[who].shown && (links[k].count || brush_of[who].as != cut::kept) && n < most && !hidden(who))
 			here[n++] = &links[k];
 	}
-	occ_tests = tests;
 	while (n && lines_left > 0) {
 		int first = 0; // one that no other hides
 		for (int k = 1; k < n; k++)
@@ -2309,6 +2338,44 @@ COLD void leaf_here(int l) {
 		leaf_reached(l);
 }
 
+// Whether node n, which is due a test, is hidden: if not, it is due none for a while.
+COLD bool node_hidden(int n) {
+	if (box_occluded(nodes[n].mins, nodes[n].maxs)) {
+		TALLY(nodes_occluded);
+		return true;
+	}
+	occ_due[n >> 3] &= static_cast<uint8_t>(~(1 << (n & 7)));
+	return false;
+}
+
+#ifdef __arm__
+// The walk from the root, in ARM (walk_arm.s): what the C below does, in the same order.
+COLD int node_side(int n) { return side_exactly(planes[nodes[n].plane], cam); }
+extern "C" void walk_arm(walk_consts_t * consts, int planes_left);
+COLD void walk_all(int planes_left) {
+	walk_consts_t & w = walk_consts;
+	for (int i = 0; i < 3; i++)
+		w.cam_q4[i] = cam[i] >> 12;
+	w.nodes = nodes;
+	w.node_frame = node_frame;
+	w.leaves = leaves;
+	w.leaf_frame = leaf_frame;
+	w.planes = planes;
+	w.faces = faces;
+	w.face_frame = face_frame;
+	w.marks = marks;
+	w.leaf_watch = leaf_watch;
+	w.occ_due = occ_due;
+	w.lines_left = &lines_left;
+	w.draw_face = draw_face;
+	w.leaf_here = leaf_here;
+	w.node_hidden = node_hidden;
+	w.node_side = node_side;
+	w.vis_frame = vis_frame;
+	w.frame = frame;
+	walk_arm(&w, planes_left);
+}
+#else
 // A leaf with this many faces or fewer is not tested against the view: testing it costs more.
 constexpr int few_marks = 3;
 void walk(int n, int planes_left) {
@@ -2332,13 +2399,13 @@ void walk(int n, int planes_left) {
 	const map::node & nd = nodes[n];
 	if (planes_left && (planes_left = box_culled(box_planes, nd.mins, planes_left)) < 0)
 		return;
-	if (occ_on && (occ_worth[n >> 3] & (1 << (n & 7))) && box_occluded(nd.mins, nd.maxs)) {
-		stats.nodes_occluded++;
+	if ((occ_due[n >> 3] & (1 << (n & 7))) && node_hidden(n))
 		return;
-	}
 	TALLY(nodes_walked);
 	const int side = side_of(planes[nd.plane], cam);
 	walk(nd.children[side], planes_left);
+	if (lines_left <= 0)
+		return;
 	for (int i = 0; i < nd.numfaces; i++) {
 		int fi = nd.firstface + i;
 		if (face_frame[fi] != frame)
@@ -2352,6 +2419,8 @@ void walk(int n, int planes_left) {
 	}
 	walk(nd.children[side ^ 1], planes_left);
 }
+inline void walk_all(int planes_left) { walk(0, planes_left); }
+#endif
 
 // Paint what nothing covered in rows y0 to y1, in colour index: with fog, what is past the far
 // plane, in the fog's colour; else black; with ground, the sky
@@ -2501,6 +2570,7 @@ COLD bool init(const uint8_t * blob, uint8_t * tex_ram, uint32_t tex_ram_size) {
 	vis_frame = 255; // the first marking clears the last map's
 	memset(occ_worth, 0, sizeof(occ_worth));
 	count_faces(0);
+	memcpy(occ_due, occ_worth, sizeof occ_due);
 	keep_light_rows(section<uint8_t>(blob, map::sec_colormap));
 	panorama = hdr->sec[map::sec_sky].count ? section<map::sky>(blob, map::sec_sky) : nullptr;
 	far_z = fog_start_z = INT32_MAX;
@@ -2767,12 +2837,12 @@ COLD void render(pixel * target) {
 	keeping = true;
 	set_face_consts(); // after the frame's number, and aim()
 	open_lines();
-	occ_on = false;
-	occ_tests = 0;
+	const int turn = (num_nodes / 8 + occ_turns) / occ_turns, from = frame % occ_turns * turn;
+	for (int i = from; i < from + turn && i <= num_nodes / 8 && i < max_nodes / 8; i++)
+		occ_due[i] = occ_worth[i];
 	mark_visible(leaf_at(cam));
 	TICK(prof_mark);
-	walk(0, far_z == INT32_MAX ? 15 : 31);
-	occ_wait = occ_wait ? occ_wait - 1 : occ_tests >= occ_enough && !stats.nodes_occluded ? occ_rest : 0;
+	walk_all(far_z == INT32_MAX ? 15 : 31);
 	TICK(prof_walk);
 	// The rows above any the ground can reach are sky at once; the rest is undrawn, for the ground.
 	const int sky_rows = ground::present() ? ground::reach(INT32_MAX) : 0;
