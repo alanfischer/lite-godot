@@ -14,25 +14,23 @@
     .equ K_LEAVES, 140
     .equ K_LEAF_FRAME, 144
     .equ K_PLANES, 148
-    .equ K_FACES, 152
-    .equ K_FACE_FRAME, 156
-    .equ K_MARKS, 160
-    .equ K_WATCH, 164
-    .equ K_DUE, 168
-    .equ K_LINES_LEFT, 172
-    .equ K_DRAW_FACE, 176
+    .equ K_FACE_FRAME, 152  @ face_frame, this frame, faces
+    .equ K_FRAME, 156
+    .equ K_MARKS, 164
+    .equ K_WATCH, 168
+    .equ K_DUE, 172
+    .equ K_LINES_LEFT, 176
     .equ K_LEAF_HERE, 180
     .equ K_NODE_HIDDEN, 184
     .equ K_NODE_SIDE, 188
     .equ K_VIS_FRAME, 192
-    .equ K_FRAME, 196
-    .equ K_CUR, 200         @ the node or leaf the walk is at
-    .equ K_SP, 204
+    .equ K_CUR, 196         @ the node or leaf the walk is at
+    .equ K_SP, 200
 @ map::node: plane 0, children 2 and 4, mins 6, maxs 12, firstface 18, numfaces 20; 24 bytes.
 @ map::leaf: mins 4, maxs 10, firstmark 16, nummarks 18; 24 bytes. map::face: side 2; 44 bytes.
     .equ SLACK, 1 << 15     @ box_slack
-    .equ FEW_MARKS, 3
-    .equ CLOSE, 8 << 16     @ side_of: nearer a plane than this, exactly
+    .equ FEW_MARKS, 3       @ few_marks
+    .equ CLOSE, 8 << 16     @ side_close
 
     .section .iwram.walk_arm, "ax", %progbits
     .arm
@@ -185,9 +183,8 @@ walk_arm:
     bic     r3, r10, #1
     ldrh    r4, [r3, #18]
     ldrh    r5, [r3, #20]
-    ldr     r6, [r9, #K_FACE_FRAME]
-    ldr     r7, [r9, #K_FRAME]
-    ldr     r8, [r9, #K_FACES]
+    add     r6, r9, #K_FACE_FRAME
+    ldmia   r6, {r6, r7, r8}
     adds    r5, r5, r4
     b       5f
 4:
@@ -216,7 +213,7 @@ walk_arm:
     mov     r0, r4
     mov     r1, #0
     mov     r2, #0
-    CALL    K_DRAW_FACE
+    bl      face_arm
     add     r4, r4, #1
     ldr     r0, [r9, #K_LINES_LEFT]
     ldr     r0, [r0]

@@ -102,8 +102,8 @@ $(B)/hud.o $(B)/sprites.o: $(B)/%.o: $(NE)/%.cpp $(HDRS)
 	$(CXX) $(CXXFLAGS) -mthumb -c $< -o $@
 $(B)/sprites_gba.o $(B)/sound_gba.o $(B)/fixed16_gba.o: $(B)/%.o: $(NG)/%.cpp $(HDRS)
 	$(CXX) $(CXXFLAGS) -mthumb -c $< -o $@
-$(B)/crt0.o $(B)/ground_arm.o $(B)/span_arm.o $(B)/face_arm.o $(B)/texture_arm.o $(B)/walk_arm.o: $(B)/%.o: $(NG)/%.s | $(B)
-	$(CC) $(ARCH) -c $< -o $@
+$(B)/crt0.o $(B)/ground_arm.o $(B)/span_arm.o $(B)/face_arm.o $(B)/texture_arm.o $(B)/walk_arm.o: $(B)/%.o: $(NG)/%.s $(NG)/render_arm.inc | $(B)
+	$(CC) $(ARCH) -Wa,-I$(NG) -c $< -o $@
 $(B)/fixed16_gba_s.o: $(NG)/fixed16_gba.s | $(B)
 	$(CC) $(ARCH) -c $< -o $@
 

@@ -1,30 +1,13 @@
-@ How a face's texture lies on screen, in ARM: setup_affine and setup_face in render.cpp, bit for bit. render.cpp
-@ keeps the C for every other machine, and the texture, colormap and fog for all.
+@ How a face's texture lies on screen, in ARM: affine_gradients and persp_gradients in render.cpp, bit for bit. render.cpp
+@ keeps the C for every other machine.
 @
-@ int setup_affine_arm(active_face *): u and v fitted through three of the face's vertices, as au, bu, cu, av, bv,
-@   cv and duv; or 0, if they are all but in a line on screen.
-@ int setup_face_arm(active_face *): in perspective, as qa, qb, qc, ua to vc and the shifts. Returns how far the
+@ bool affine_gradients(active_face &): u and v fitted through three of the face's vertices, as au, bu, cu, av, bv,
+@   cv and duv; or false, if they are all but in a line on screen.
+@ int persp_gradients(active_face &): in perspective, as qa, qb, qc, ua to vc and the shifts. Returns how far the
 @   camera is in front of the face's plane (Q16, 1 or more).
 @
-@ active_face, as render.cpp lays it out (static_asserts there keep all of these in step):
-    .equ F_AU, 8            @ au, bu, cu; av, bv, cv; duv
-    .equ F_QA, 36           @ qa, qb, qc; ua, ub, uc; va, vb, vc; ushift, vshift
-    .equ F_UA, 48
-    .equ F_VA, 60
-    .equ F_USHIFT, 72
-    .equ F_VSHIFT, 76
-    .equ F_BX0, 100         @ bx0, by0, bx1, by1, n
-    .equ F_N, 116
-@ face_consts (see face_arm.s). The basis is at C_FORWARD: forward, right, down, each with one word more
-    .equ C_TAG, 0
-    .equ C_FORWARD, 20
-    .equ C_RECIP, 80
-    .equ C_SV, 108
-    .equ C_PV, 124
-    .equ C_CAM, 172
-    .equ C_KY, 184          @ ky, ray_y0()
-    .equ C_PLANES, 192
-    .equ C_WHOLE, 196       @ where whole is
+@ What they read is in render_arm.inc. The basis is at C_FORWARD: forward, right, down, each with one word more
+    .include "render_arm.inc"
 @ map::face: plane (16 bits), side (8); s, soff, t, toff from 12. map::plane: n, dist.
     .equ FACE_S, 12
 @ ray_kx() is 4, ray_x0() 238: 120 columns
@@ -41,7 +24,7 @@
     .equ S_I1, 76           @ the second's place among the vertices, and the third's
     .equ S_NP, 40           @ perspective: np << 3, dp
     .equ S_DP, 52
-    .equ S_BOX, 56          @ bx0, by0, and how far to bx1, by1
+    .equ S_BOX, 56          @ the first column and row of its bounds, and how far to their ends
     .equ S_KY, 72           @ ky, ray_y0()
     .equ S_SIZE, 84
 
@@ -95,20 +78,18 @@ axes:
     ldr     lr, [sp, #S_BACK]
     bx      lr
 
-    .global setup_affine_arm
-    .type setup_affine_arm, %function
-setup_affine_arm:
+    .global affine_gradients
+    .type affine_gradients, %function
+affine_gradients:
     push    {r4-r11, lr}
     sub     sp, sp, #S_SIZE
-    ldr     r11, =face_at
-    ldr     r11, [r11]
+    ldr     r11, =face_consts
     str     r0, [sp, #S_F]
     ldr     r0, [r0]
     bl      axes
 
 @ --- the first vertex, and those a third and two thirds of the way round: where their x, y, z end ---
-    ldr     r0, [sp, #S_F]
-    ldr     r0, [r0, #F_N]
+    ldr     r0, [r11, #C_N]
     mov     r1, #86
     mul     r2, r0, r1
     mov     r3, r2, lsr #7          @ 2 n / 3
@@ -169,8 +150,7 @@ setup_affine_arm:
     VERTEX  lr, 2
 
 @ --- fit_plane(): what u's fit and v's share -------------------------------------------------------
-    ldr     r11, =face_at
-    ldr     r11, [r11]
+    ldr     r11, =face_consts
     ldr     r8, [r11, #C_SV]
     add     r9, sp, #S_I1
     ldmia   r9, {r9, r10}
@@ -201,31 +181,9 @@ setup_affine_arm:
     sub     r7, r7, r6
     cmp     r7, #64                 @ under 1/4 of a pixel squared
     blo     .Lin_line
-    mov     r5, #25                 @ recip(): 1 / det is r4 / 2^(r5 + 36)
-    cmp     r7, #0x8000
-    movlo   r7, r7, lsl #16
-    sublo   r5, r5, #16
-    cmp     r7, #0x800000
-    movlo   r7, r7, lsl #8
-    sublo   r5, r5, #8
-    cmp     r7, #0x8000000
-    movlo   r7, r7, lsl #4
-    sublo   r5, r5, #4
-    cmp     r7, #0x20000000
-    movlo   r7, r7, lsl #2
-    sublo   r5, r5, #2
-    cmp     r7, #0x40000000
-    movlo   r7, r7, lsl #1
-    sublo   r5, r5, #1
-    ldr     r8, [r11, #C_RECIP]
-    mov     r9, r7, lsr #22
-    add     r8, r8, r9, lsl #2
-    ldmia   r8, {r4, r8}
-    mov     r7, r7, lsr #8          @ the fraction, 14 bits, at the top
-    mov     r7, r7, lsl #18
-    sub     r8, r4, r8
-    umull   r9, r10, r7, r8
-    sub     r4, r4, r10
+    NORM    r7, r5, 25, sub         @ 1 / det is r4 / 2^(r5 + 36)
+    ldr     r4, [r11, #C_RECIP]
+    RECIP   r7, r4, r4, r8, r9, r10
 
 @ --- the slopes ------------------------------------------------------------------------------------
 @ out = r10:r9 / det: solve(). The number is cut to 32 bits, m down, first. r11, r12 scratch
@@ -289,28 +247,30 @@ setup_affine_arm:
     add     r8, r8, r7, asr #6
     str     r8, [r11]
     mov     r0, #1
+.Lback:
     add     sp, sp, #S_SIZE
     pop     {r4-r11, lr}
     bx      lr
 .Lin_line:
     mov     r0, #0
-    add     sp, sp, #S_SIZE
-    pop     {r4-r11, lr}
-    bx      lr
-    .size setup_affine_arm, . - setup_affine_arm
+    b       .Lback
+    .size affine_gradients, . - affine_gradients
 
-    .global setup_face_arm
-    .type setup_face_arm, %function
-setup_face_arm:
+    .global persp_gradients
+    .type persp_gradients, %function
+persp_gradients:
     push    {r4-r11, lr}
     sub     sp, sp, #S_SIZE
-    ldr     r11, =face_at
-    ldr     r11, [r11]
+    ldr     r11, =face_consts
     str     r0, [sp, #S_F]
-    add     r1, r0, #F_BX0
-    ldmia   r1, {r1, r2, r3, r4}
-    sub     r3, r3, r1
-    sub     r4, r4, r2
+    add     r1, r11, #C_SHAPE
+    ldmia   r1, {r1-r6}             @ the least x and y, the most; the rows
+    mov     r1, r1, asr #16
+    rsb     r3, r1, r3, asr #16
+    add     r3, r3, #2              @ from a column before it to one after
+    sub     r1, r1, #1
+    mov     r2, r5
+    sub     r4, r6, r5
     add     r5, r11, #C_KY
     ldmia   r5, {r5, r6, r7}        @ ky, ray_y0(), planes
     add     r8, sp, #S_BOX
@@ -507,8 +467,6 @@ setup_face_arm:
     AXIS    S_S, F_UA, F_USHIFT
     AXIS    S_T, F_VA, F_VSHIFT
     ldr     r0, [sp, #S_DP]
-    add     sp, sp, #S_SIZE
-    pop     {r4-r11, lr}
-    bx      lr
-    .size setup_face_arm, . - setup_face_arm
+    b       .Lback
+    .size persp_gradients, . - persp_gradients
     .ltorg

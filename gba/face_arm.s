@@ -8,29 +8,8 @@
 @   3. its bounds, and the first row open under them; its edges, each row's in edges; the first row it shows in
 @   4. show_face(face, fv or null if it was cut)
 @
-@ face_consts, as render.cpp lays it out (static_asserts there keep these in step): the cache's first
-@ tag; this frame << 8; two words for here; then, read in order, up from C_VERTS: the map's vertices;
-@ three rows of the basis (Q14), each with the camera's own position along it, forward, right (whose
-@ second is always 0, and left out) and down; fy, cy, cb, far_z; recip_tab - 256 entries; fy, cy << 16
-    .equ C_VERTS, 16
-    .equ C_FY, 64
-    .equ C_CB, 72
-    .equ C_FAR, 76
-    .equ C_RECIP, 80
-    .equ C_FY_CY16, 84
-    .equ C_VH, 92
-    .equ C_FACES, 96        @ faces, faceverts, face_gone, sv
-    .equ C_SV, 108
-    .equ C_LINES, 112
-    .equ C_EDGES, 116
-    .equ C_POLY, 120        @ polys, and where pv is
-    .equ C_PV, 124
-    .equ C_TRANSFORM, 128
-    .equ C_SHOW, 132
-    .equ C_SHAPE, 136       @ face_shape: xmin, ymin, xmax, ymax, ys, ye, y, first, n
-    .equ C_YE, 156
-    .equ C_FIRST, 164
-    .equ C_N, 168
+@ What it reads is in render_arm.inc.
+    .include "render_arm.inc"
     .equ C_OUT, 80 - C_VERTS @ how far past C_VERTS the planes' numbers end
 @ view_vert is x, y, z, then its tag (outside which planes, the frame, the vertex), sx, sy. A slot
 @ here is the address of its tag. map::face: firstvert 4, numverts 6, flags 10; 44 bytes.
@@ -40,10 +19,6 @@
     .equ POLY, 18 * 12      @ a polygon in view space: polys has two
     .equ MAX_ROWS, 160
     .equ COLUMNS, 120
-@ scanline: n, 12 starts, 12 ends; bytes
-    .equ LINE, 25
-    .equ GAPS, 12
-    .equ FULL, 0xFF
 @ The stack frame, below the saved registers:
     .equ S_FV, 0
     .equ S_N, 4
@@ -96,27 +71,8 @@
 @ entries, r1 where fy, cy << 16 are; r9 to r11, lr scratch
 .macro PROJECT table
     mov     r7, r5
-    mov     r8, #13                 @ sh - 48
-    cmp     r7, #0x800000
-    movlo   r7, r7, lsl #8
-    sublo   r8, r8, #8
-    cmp     r7, #0x8000000
-    movlo   r7, r7, lsl #4
-    sublo   r8, r8, #4
-    cmp     r7, #0x20000000
-    movlo   r7, r7, lsl #2
-    sublo   r8, r8, #2
-    cmp     r7, #0x40000000
-    movlo   r7, r7, lsl #1
-    sublo   r8, r8, #1
-    mov     r10, r7, lsr #22
-    add     r9, \table, r10, lsl #2
-    ldmia   r9, {r9, r10}
-    mov     r7, r7, lsr #8          @ the fraction, 14 bits, at the top: the product's high word is it >> 14
-    mov     r7, r7, lsl #18
-    sub     r10, r9, r10
-    umull   lr, r11, r7, r10
-    sub     r9, r9, r11             @ 1/z
+    NORM    r7, r8, 13, sub, 0      @ r8 is sh - 48
+    RECIP   r7, \table, r9, r10, lr, r11
     smull   lr, r11, r9, r3
     mov     r7, r11, asr r8
     rsb     r7, r7, r7, lsl #4
@@ -130,8 +86,7 @@
 
 face_arm:
     push    {r4-r11, lr}
-    ldr     r3, =face_at
-    ldr     r3, [r3]
+    ldr     r3, =face_consts
     add     r4, r3, #C_FACES
     ldmia   r4, {r4, r5, r6, r10}
     add     r7, r0, r0, lsl #2
@@ -304,31 +259,9 @@ face_arm:
     rsb     r5, r5, r8, lsl #16
     add     r5, r5, #0x8000         @ from the top to the first row's middle
     @ 1 / r7, as recip()
-    mov     r8, #13                 @ sh - 48
-    cmp     r7, #0x8000
-    movlo   r7, r7, lsl #16
-    sublo   r8, r8, #16
-    cmp     r7, #0x800000
-    movlo   r7, r7, lsl #8
-    sublo   r8, r8, #8
-    cmp     r7, #0x8000000
-    movlo   r7, r7, lsl #4
-    sublo   r8, r8, #4
-    cmp     r7, #0x20000000
-    movlo   r7, r7, lsl #2
-    sublo   r8, r8, #2
-    cmp     r7, #0x40000000
-    movlo   r7, r7, lsl #1
-    sublo   r8, r8, #1
+    NORM    r7, r8, 13, sub         @ r8 is sh - 48
     ldr     r10, [r3, #C_RECIP]
-    mov     r11, r7, lsr #22
-    add     r10, r10, r11, lsl #2
-    ldmia   r10, {r10, r11}
-    mov     r7, r7, lsr #8          @ the fraction, at the top, as in PROJECT
-    mov     r7, r7, lsl #18
-    sub     r11, r10, r11
-    umull   lr, r11, r7, r11
-    sub     r10, r10, r11
+    RECIP   r7, r10, r10, r11, lr, r11
     smull   lr, r11, r10, r6        @ the slope, columns a row (Q16): this >> (sh - 16)
     cmp     r8, #0
     blt     .Ledge5
@@ -692,14 +625,7 @@ face_arm:
     movlo   r4, r4, lsl #1
     ldr     r5, [sp, #S_CONSTS]
     ldr     r5, [r5, #C_RECIP]
-    mov     r7, r6, lsr #22
-    add     r5, r5, r7, lsl #2
-    ldmia   r5, {r5, r7}
-    mov     r6, r6, lsr #8
-    mov     r6, r6, lsl #18
-    sub     r7, r5, r7
-    umull   r8, r9, r6, r7
-    sub     r5, r5, r9
+    RECIP   r6, r5, r5, r7, r8, r9
     smull   r8, r9, r5, r4
     mov     lr, r9, asr #13         @ Q16
     sub     r4, r0, #12

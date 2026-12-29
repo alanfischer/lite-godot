@@ -13,28 +13,15 @@
 @   2. the pixels, a segment at a time
 @ Boundary k is at x0 + 16 k, and the last at x1. Values step by wrapping adds, as lin() does.
 @
-@ active_face, as render.cpp lays it out (static_asserts there keep these in step):
-    .equ F_MODE, 5
-    .equ F_AU, 8            @ au, bu, cu; av, bv, cv; duv
-    .equ F_AV, 20
-    .equ F_DUV, 32
-    .equ F_QA, 36           @ qa, qb, qc; ua, ub, uc; va, vb, vc
-    .equ F_USHIFT, 72
-    .equ F_VSHIFT, 76
-    .equ F_TEX, 80
-    .equ F_CMAP, 84
+@ What it reads is in render_arm.inc, and
+    .include "render_arm.inc"
 @ span_globals, in render.cpp: where fb is; lines; edges; recip_tab less 256 entries; inv_len and 16
 @ entries; where lines_left is; draw_span_c
     .equ G_LEFT, 20
     .equ G_SLOW, 24
-@ scanline: n, 12 starts, 12 ends; bytes
-    .equ LINE, 25
-    .equ GAPS, 12
-    .equ FULL, 0xFF
 @ The stack frame, below the saved registers. In affine, from 0: bu, bv, au, av.
-    .equ S_STATE, 0         @ in perspective, r8 to r11 while a piece is drawn
-    .equ S_DST, 16          @ and where it goes, and its pixels
-    .equ S_N, 20
+@ In perspective, from 0: r8 to r11 while a piece is drawn.
+    .equ S_DST, 16          @ where it goes, and its pixels
     .equ S_TEX, 24          @ tex, cmap, the texel row mask, inv_len: from S_DST on, read in one go
     .equ S_INV, 36
     .equ S_ENDS, 40         @ q, Pu, Pv at x1
@@ -58,26 +45,6 @@
     ldrb    \t, [\cmap, \t]
     strb    \t, [\dst], #2
     add     \uv, \uv, \duv
-.endm
-
-@ norm_shift(): x, 1 to 2^31, shifted up by n into [2^30, 2^31)
-.macro NORM x, n
-    mov     \n, #0
-    cmp     \x, #0x8000
-    movlo   \x, \x, lsl #16
-    movlo   \n, #16
-    cmp     \x, #0x800000
-    movlo   \x, \x, lsl #8
-    addlo   \n, \n, #8
-    cmp     \x, #0x8000000
-    movlo   \x, \x, lsl #4
-    addlo   \n, \n, #4
-    cmp     \x, #0x20000000
-    movlo   \x, \x, lsl #2
-    addlo   \n, \n, #2
-    cmp     \x, #0x40000000
-    movlo   \x, \x, lsl #1
-    addlo   \n, \n, #1
 .endm
 
 @ This row's piece of the face, r5 to r7, against its one run; to \next if none of it shows.
@@ -402,14 +369,7 @@ rows_arm:
     tsteq   r7, #0x8000
     bne     .Lslow
     ldr     r1, [sp, #S_RECIP]
-    mov     r4, r2, lsr #22
-    add     r4, r1, r4, lsl #2
-    ldmia   r4, {r4, r5}
-    mov     r2, r2, lsr #8
-    mov     r2, r2, lsl #18
-    sub     r5, r4, r5
-    umull   r5, r9, r2, r5
-    sub     r4, r4, r9              @ r
+    RECIP   r2, r1, r4, r5, r5, r9
     mov     r9, r7, lsr #8
     smull   r5, r0, r4, r6
     mov     r0, r0, asr r7          @ u
