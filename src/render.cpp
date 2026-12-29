@@ -524,6 +524,7 @@ NOINLINE void write_near(const map::face * f, int y, int x0, int x1) {
 }
 #endif
 
+#ifndef __arm__ // texture_arm.s has it
 NOINLINE void setup_face(active_face & F) {
 	const map::face & f = *F.f;
 	int32_t np[3];
@@ -577,6 +578,7 @@ NOINLINE void setup_face(active_face & F) {
 	F.ready = true;
 	TALLY(faces_drawn);
 }
+#endif
 
 inline int32_t tex_coord(int32_t p, int32_t r, int sh, int extra) {
 	int64_t v = static_cast<int64_t>(p) * r;
@@ -891,6 +893,7 @@ struct face_shape {
 
 constexpr int affine_err = 2;
 
+#ifndef __arm__ // texture_arm.s has it
 // Fit a + b x + c y through three (x, y, value) points: x, y in Q16 pixels, values Q16.
 // Returns false if the points are (nearly) collinear.
 bool fit_plane(const screen_pos * p, const int32_t * val, int32_t * A, int32_t * B, int32_t * C) {
@@ -922,6 +925,7 @@ bool fit_plane(const screen_pos * p, const int32_t * val, int32_t * A, int32_t *
 	                 (static_cast<int64_t>(*A) * (p[0].x - 32768) + static_cast<int64_t>(*B) * (p[0].y - 32768)) >> 16);
 	return true;
 }
+#endif
 
 #ifndef RENDER_DEPTH
 // A face this few pixels across, each way, is drawn in its texture's average colour: near enough at
@@ -994,6 +998,41 @@ COLD void setup_flat(active_face & F) {
 }
 #endif
 
+#ifdef __arm__
+// The gradients of these two in ARM (texture_arm.s); what else they set is here.
+extern "C" int setup_affine_arm(active_face * F);
+extern "C" int32_t setup_face_arm(active_face * F);
+static_assert(offsetof(active_face, f) == 0 && offsetof(active_face, au) == 8 && offsetof(active_face, qa) == 36 &&
+                  offsetof(active_face, ushift) == 72 && offsetof(active_face, bx0) == 100 && offsetof(active_face, n) == 116 &&
+                  offsetof(map::face, side) == 2 && offsetof(map::face, s) == 12 && offsetof(map::face, toff) == 40 &&
+                  sizeof(map::plane) == 16 && offsetof(map::plane, dist) == 12 && width == 120,
+              "texture_arm.s reads them so");
+
+inline bool setup_affine(active_face & F, int) {
+	if (!setup_affine_arm(&F))
+		return false;
+	const map::face & f = *F.f;
+	F.tex = texdata + textures[f.tex].offset;
+	F.cmap = cmap_for(F.level, f.light);
+	if (F.mode & mode_fog)
+		setup_fog_affine(F);
+	F.ready = true;
+	TALLY(faces_drawn);
+	TALLY(faces_affine);
+	return true;
+}
+
+inline void setup_face(active_face & F) {
+	const int32_t dp = setup_face_arm(&F);
+	const map::face & f = *F.f;
+	F.tex = texdata + textures[f.tex].offset;
+	F.cmap = cmap_for(F.level, f.light);
+	if (F.mode & mode_fog)
+		setup_fog(F, dp);
+	F.ready = true;
+	TALLY(faces_drawn);
+}
+#else
 NOINLINE bool setup_affine(active_face & F, int n) {
 	const map::face & f = *F.f;
 	int idx[3] = { 0, n / 3, (2 * n) / 3 };
@@ -1041,6 +1080,7 @@ NOINLINE bool setup_affine(active_face & F, int n) {
 	TALLY(faces_affine);
 	return true;
 }
+#endif
 
 #ifndef SPAN_ARM
 NOINLINE void draw_span_affine(const active_face & F, int y, int x0, int x1) {
@@ -1344,14 +1384,21 @@ struct face_consts_t {
 	void (*transform)(int, view_vert &);
 	void (*show)(const map::face &, const uint16_t *);
 	face_shape shape;
+	int32_t cam_at[3]; // cam; from here on, texture_arm.s's
+	int32_t ky, y0; // and ray_y0()
+	const map::plane * planes;
+	const uint16_t ** whole;
 } face_consts;
 static_assert(sizeof(view_vert) == 24 && offsetof(view_vert, out) == 12 && offsetof(view_vert, frame) == 13 &&
                   offsetof(view_vert, id) == 14 && offsetof(view_vert, sx) == 16 && vcache_size == 4096 && near_z == 4 << 16 &&
                   offsetof(face_consts_t, verts) == 16 && offsetof(face_consts_t, fy) == 64 && offsetof(face_consts_t, recip) == 80 &&
                   offsetof(face_consts_t, vh) == 92 && offsetof(face_consts_t, faces) == 96 && offsetof(face_consts_t, sv) == 108 &&
                   offsetof(face_consts_t, polys) == 120 && offsetof(face_consts_t, show) == 132 && offsetof(face_consts_t, shape) == 136 &&
-                  offsetof(face_shape, ye) == 20 && offsetof(face_shape, first) == 28 && offsetof(face_shape, n) == 32,
-              "face_arm.s reads them so");
+                  offsetof(face_shape, ye) == 20 && offsetof(face_shape, first) == 28 && offsetof(face_shape, n) == 32 &&
+                  offsetof(face_consts_t, forward) == 20 && offsetof(face_consts_t, right) == 36 && offsetof(face_consts_t, down) == 48 &&
+                  offsetof(face_consts_t, pv) == 124 && offsetof(face_consts_t, cam_at) == 172 && offsetof(face_consts_t, ky) == 184 &&
+                  offsetof(face_consts_t, planes) == 192 && offsetof(face_consts_t, whole) == 196,
+              "face_arm.s and texture_arm.s read them so");
 static_assert(max_rows == 160 && width == 120 && max_gaps == 12 && sizeof(scanline) == 25 && max_poly == 17 &&
                   sizeof(map::face) == 44 && offsetof(map::face, firstvert) == 4 && offsetof(map::face, flags) == 10 &&
                   map::face_through == 0xF2 && gone_bits == 4,
@@ -1420,6 +1467,12 @@ COLD void set_face_consts() {
 	c.pv = &pv;
 	c.transform = transform;
 	c.show = show_face;
+	for (int i = 0; i < 3; i++)
+		c.cam_at[i] = cam[i];
+	c.ky = ky;
+	c.y0 = ray_y0();
+	c.planes = planes;
+	c.whole = &whole;
 #endif
 }
 
@@ -2969,7 +3022,7 @@ struct span_globals_t {
 static_assert(sizeof(renderer::scanline) == 25 && renderer::max_gaps == 12 && renderer::max_rows == 160 && renderer::width == 120 &&
                   offsetof(span_globals_t, lines_left) == 20 && offsetof(span_globals_t, slow) == 24,
               "span_arm.s reads them so");
-// And where face_arm.s finds its own.
+// And where face_arm.s and texture_arm.s find theirs.
 extern "C" renderer::face_consts_t * const face_at;
 __attribute__((section(".iwram.face_at"))) renderer::face_consts_t * const face_at = &renderer::face_consts;
 extern "C" span_globals_t span_globals;
