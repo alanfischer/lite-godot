@@ -1,6 +1,8 @@
 // See sprites_gba.h.
 #include "sprites_gba.h"
 
+#include <string.h>
+
 #include "gba.h"
 #include "ground.h"
 #include "render.h"
@@ -34,6 +36,10 @@ struct shown {
 };
 shown list[max_shown];
 int count;
+// A beam's corners, which its tops come after in pool.
+const sprites::quad * corners_of(const shown & s) {
+	return reinterpret_cast<const sprites::quad *>(s.tops) - 1;
+}
 uint32_t pool[pool_words];
 int pool_used;
 
@@ -145,6 +151,15 @@ int lit(uint16_t under, int r, int g, int b) {
 	return sum_index[key];
 }
 
+// The middle of a beam's stretch, which stands for it: the leaf it is in is the beam's.
+struct middle {
+	int32_t at[3];
+	explicit middle(const sprites::item * it) {
+		for (int i = 0; i < 3; i++)
+			at[i] = it[0].feet[i] / 2 + it[1].feet[i] / 2;
+	}
+};
+
 // The walk has reached leaf l: what it has left undrawn of each sprite there's cell is where the
 // sprite can show.
 void reached(int l) {
@@ -153,10 +168,15 @@ void reached(int l) {
 	const sprites::screen to { nullptr, 0, 0, 0, 2, 2 }; // the frame's own columns and rows
 	for (int k = 0; k < count; k++) {
 		shown & s = list[k];
-		if (s.leaf != l || s.mask >= 0 || !renderer::reached(s.it->feet))
+		if (s.leaf != l || s.mask >= 0)
 			continue;
-		if (!(s.it->sheet == sprites::spot_sheet ? sprites::place_spot(to, s.it->feet, s.it->radius, s.at)
-		                                        : sprites::place(to, s.it->sheet, s.it->feet, s.at)))
+		const bool beam = s.it->sheet == sprites::beam_sheet;
+		if (!renderer::reached(beam ? middle(s.it).at : s.it->feet))
+			continue;
+		sprites::quad q;
+		if (!(beam                                     ? sprites::place_beam(to, s.it[0].feet, s.it[1].feet, s.it->radius, s.at, q)
+		        : s.it->sheet == sprites::spot_sheet ? sprites::place_spot(to, s.it->feet, s.it->radius, s.at)
+		                                             : sprites::place(to, s.it->sheet, s.it->feet, s.at)))
 			continue;
 		const int64_t x0 = s.at.left >> 16, x1 = (s.at.left + s.at.cw + 0xFFFF) >> 16;
 		const int64_t y0 = s.at.top >> 16, y1 = (s.at.top + s.at.ch + 0xFFFF) >> 16;
@@ -165,15 +185,18 @@ void reached(int l) {
 		s.y0 = static_cast<int16_t>(y0 < 0 ? 0 : y0 > rows ? rows : y0);
 		s.y1 = static_cast<int16_t>(y1 > rows ? rows : y1 < 0 ? 0 : y1);
 		const int words = (s.y1 - s.y0) * mask_words, top_words = (s.x1 - s.x0 + 3) / 4;
-		if (s.x0 >= s.x1 || s.y0 >= s.y1 || pool_used + words + top_words > pool_words)
+		const int quad_words = beam ? sizeof(sprites::quad) / 4 : 0;
+		if (s.x0 >= s.x1 || s.y0 >= s.y1 || pool_used + words + quad_words + top_words > pool_words)
 			continue;
 		if (!renderer::open_mask(s.x0, s.x1, s.y0, s.y1, pool + pool_used))
 			continue; // hidden whole
 		s.mask = pool_used;
 		s.through = static_cast<int16_t>(renderer::through_count());
-		uint8_t * const tops = reinterpret_cast<uint8_t *>(pool + s.mask + words);
+		uint8_t * const tops = reinterpret_cast<uint8_t *>(pool + s.mask + words + quad_words);
+		if (beam)
+			memcpy(pool + s.mask + words, &q, sizeof q);
 		s.tops = tops;
-		pool_used += words + top_words;
+		pool_used += words + quad_words + top_words;
 		renderer::ground::watch(s.at.z, tops, s.x0, s.x1);
 	}
 	mask_cycles += gba::cycles() - t0;
@@ -312,6 +335,29 @@ void draw_spot(const plot_base & base, const sprites::placed & at, int x0, int x
 	}
 }
 
+// A stretch of a beam: its light, and along the middle its core's, 3/8 as wide.
+void draw_beam(const plot_base & base, const shown & s, int r, int g, int b, int white) {
+	uint8_t xa[renderer::max_rows], xb[renderer::max_rows];
+	corners_of(s)->rows(s.y0, s.y1, xa, xb);
+	for (int y = s.y0; y < s.y1; y++) {
+		const int from = xa[y - s.y0], to = xb[y - s.y0];
+		if (from >= to)
+			continue;
+		const int side = (to - from) * 5 >> 4;
+		auto light = [&](int x0, int x1, int cr, int cg, int cb) {
+			x0 = x0 > s.x0 ? x0 : s.x0;
+			x1 = x1 < s.x1 ? x1 : s.x1;
+			if (x0 < x1)
+				light_row(base, y, x0, x1, cr, cg, cb);
+		};
+		if (side) {
+			light(from, from + side, r, g, b);
+			light(to - side, to, r, g, b);
+		}
+		light(from + side, to - side, white, white, white);
+	}
+}
+
 // A sheet on the screen in the square at the view's right end, as tall as the view, as the
 // calculator draws it (sprites.cpp's draw): square on the screen, so as many columns across as
 // the screen's pixels down over two (a column is two pixels wide).
@@ -357,12 +403,14 @@ void ahead(const sprites::item * items, int n) {
 	}
 	for (int i = 0; i < n && count < max_shown; i++) {
 		sprites::sheet_info info;
-		if (items[i].sheet != sprites::spot_sheet && sprites::info_of(items[i].sheet, info) &&
+		if (items[i].sheet == sprites::beam_end)
+			continue;
+		if (items[i].sheet >= 0 && sprites::info_of(items[i].sheet, info) &&
 		    (info.flags & sprites::flag_screen)) {
 			list[count++] = shown { &items[i], -1, {}, 0, 0, 0, 0, -1, nullptr, 0 };
 			continue;
 		}
-		const int leaf = leaf_of(items[i].feet);
+		const int leaf = items[i].sheet == sprites::beam_sheet ? leaf_at(middle(items + i).at, 0) : leaf_of(items[i].feet);
 		if (leaf <= 0)
 			continue;
 		list[count++] = shown { &items[i], leaf, {}, 0, 0, 0, 0, -1, nullptr, 0 };
@@ -381,7 +429,8 @@ void draw(uint16_t * fb) {
 		}
 		if (s.mask >= 0)
 			renderer::draw_through(s.through);
-		if (s.it->sheet == sprites::spot_sheet) {
+		if (s.it->sheet < 0) { // a spot, or a beam
+			const bool beam = s.it->sheet == sprites::beam_sheet;
 			if (s.mask < 0)
 				continue;
 			// Its colour into the fog: a glow's light fades toward nothing, scaled by its level.
@@ -389,8 +438,8 @@ void draw(uint16_t * fb) {
 			const uint16_t fc = renderer::fog_colour();
 			int r, g, b;
 			rgb_of(s.it->colour, r, g, b);
-			if (s.it->glow) {
-				const int keep = (256 - fog) * s.it->level >> 8;
+			const int keep = (256 - fog) * s.it->level >> 8;
+			if (s.it->glow || beam) {
 				r = r * keep >> 8;
 				g = g * keep >> 8;
 				b = b * keep >> 8;
@@ -400,7 +449,10 @@ void draw(uint16_t * fb) {
 				b += (((fc >> 10) & 31) - b) * fog >> 8;
 			}
 			const plot_base base { fb, pool + s.mask, s.y0, s.tops, s.x0 };
-			draw_spot(base, s.at, s.x0, s.x1, s.y0, s.y1, s.it->glow ? 0 : nearest(r, g, b), r, g, b, s.it->glow);
+			if (beam)
+				draw_beam(base, s, r, g, b, 31 * keep >> 8);
+			else
+				draw_spot(base, s.at, s.x0, s.x1, s.y0, s.y1, s.it->glow ? 0 : nearest(r, g, b), r, g, b, s.it->glow);
 			continue;
 		}
 		sprites::sheet_info info;

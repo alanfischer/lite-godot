@@ -20,6 +20,9 @@ constexpr int dirs = 8;
 // column of sheet sheet, seen from direction dir, its origin at feet (Q16 map units). Or, with
 // sheet -1, a spot (spot()): a crossbow bolt, a rock, a burst, at feet.
 constexpr int spot_sheet = -1;
+// With beam_sheet, a stretch of a beam from its feet to the next item's, which goes on with it or is beam_end: a white core in
+// the light of its colour, radius to either side of its middle.
+constexpr int beam_sheet = -2, beam_end = -3;
 struct item {
 	int16_t sheet, column;
 	uint8_t dir;
@@ -93,6 +96,15 @@ bool in_view(int s, const int32_t feet[3]);
 // The square around a spot (an item with sheet spot_sheet) of radius at pos, as place()'s, for a
 // platform that draws spots its own way: its centre is the square's, its radius half its side.
 bool place_spot(const screen & to, const int32_t pos[3], int32_t radius, placed & out);
+// The box around a stretch of a beam from a to b, as place()'s, z that of its middle; and its corners, Q8 screen pixels: two at a's
+// end, then two at b's, the other way about.
+struct quad {
+	int32_t x[4], y[4];
+	// Which pixels of each of rows [y0, y1) it covers, of the renderer's columns: [xa[y - y0], xb[y - y0]), one at least of
+	// each row it passes through the middle of, unless it is off the side.
+	void rows(int y0, int y1, uint8_t * xa, uint8_t * xb) const;
+};
+bool place_beam(const screen & to, const int32_t a[3], const int32_t b[3], int32_t radius, placed & out, quad & q);
 
 // Where a frame of a cell cell pixels across, placed at at, falls on the screen inside columns
 // [vx0, vx1) and rows [vy0, vy1). A screen pixel takes the frame pixel under its centre. Four
