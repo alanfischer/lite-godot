@@ -20,6 +20,10 @@ inline constexpr uint32_t tick_us = 50000;
 // is rejected.
 bool init(const uint8_t * map, const uint8_t * hulls);
 
+// The map from its beginning again: a new world, with nothing in it but the map, its ladders and the
+// player, at the map's start. False if the player doesn't fit there.
+bool begin();
+
 // The player standing where the eye is (Q16 map units), still. False, and the player left where
 // it was, if its box doesn't fit there: in a wall, or outside the map.
 bool place_eye(const int32_t eye[3]);
@@ -53,8 +57,8 @@ bool on_ladder();
 
 // The player's world: the simulator, the level, the ladders, and the player's body (self). Others share it
 // (a game's creatures add their own bodies), through a copy, each with its own
-// self. It is made anew whenever the player is placed (place_eye, init): generation counts the
-// times, so that whoever added bodies knows to add them again.
+// self. It is made anew as the map begins (init, begin), and never while it is played: placing the
+// player only moves its body. generation counts the times, for whoever adds bodies later than that.
 walk_player::player_world * world();
 uint32_t generation();
 // The player's body out of everyone's way, while flying: placed again by the next tick.

@@ -38,12 +38,17 @@ ladders::pole pole_;
 bool on_ladder_ = false;
 F ladder_normal_[3] {}; // of the one the player is on
 
-// pmove's world, fresh, with the player's body where p is.
-void reset_world(const pmove::player & p) {
-	world_ = new (world_mem_) player_world(walk_player::world_for(sim_, level_, p));
-	ladders_.add(*world_);
+// Hull 1 is the player's box grown into the map: a point in its solid is a box that doesn't
+// fit. Outside the map is solid too.
+bool fits(const pmove::player & p) {
+	return hopbsp::hull_point_contents(hulls_[1], hulls_[1].root, p.origin) != hop_bsp::CONTENTS_SOLID;
+}
+
+// The player as p, its body with it.
+void put(const pmove::player & p) {
+	player_ = prev_ = p;
+	world_->place(p);
 	on_ladder_ = false;
-	generation_++;
 }
 
 void tick_with(pmove::command c) {
@@ -68,20 +73,25 @@ bool init(const uint8_t * map, const uint8_t * hulls) {
 	brushes::find(map);
 	ground_ = map::ground_of(map);
 	ladders_.find(map);
-	pole_ = ladders::pole {};
 	level_ = walk_player::make_level(level_mem_, map, ground_, hulls_);
-	walk_script::start_pose s = walk_script::start_of(map);
-	return place_eye(s.eye);
+	return begin();
+}
+
+bool begin() {
+	const pmove::player p = walk_script::player_at(walk_script::start_of(map_).eye);
+	world_ = new (world_mem_) player_world(walk_player::world_for(sim_, level_, p));
+	ladders_.add(*world_);
+	generation_++;
+	pole_ = ladders::pole {};
+	put(p);
+	return fits(p);
 }
 
 bool place_eye(const int32_t eye[3]) {
 	const pmove::player p = walk_script::player_at(eye);
-	// Hull 1 is the player's box grown into the map: a point in its solid is a box that doesn't
-	// fit. Outside the map is solid too.
-	if (hopbsp::hull_point_contents(hulls_[1], hulls_[1].root, p.origin) == hop_bsp::CONTENTS_SOLID)
+	if (!fits(p))
 		return false;
-	player_ = prev_ = p;
-	reset_world(player_);
+	put(p);
 	return true;
 }
 
@@ -127,8 +137,7 @@ void park() {
 
 uint64_t script_hash(int n) {
 	walk_script::walk_state w = walk_script::start_at(walk_script::start_of(map_), ground_);
-	player_ = w.player;
-	reset_world(player_);
+	put(w.player);
 	uint64_t h = 0xcbf29ce484222325ull;
 	for (int t = 0; t < n; ++t) {
 		tick_with(w.bot.step(player_));

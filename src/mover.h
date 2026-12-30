@@ -28,7 +28,7 @@ inline void place(body & b, const int32_t feet[3]) {
 	for (int i = 0; i < 3; i++)
 		b.mover.origin[i] = pmove::F::from_raw(feet[i] + (i == 1 ? body_feet : 0));
 }
-// Into world, standing at feet: again each time the world is made anew (walk::generation).
+// Into world, standing at feet: once in each world, which is made as the map begins (walk::begin).
 inline void add(body & b, const walk_player::player_world & world, const int32_t feet[3]) {
 	b.world = world;
 	b.mover = pmove::player {};

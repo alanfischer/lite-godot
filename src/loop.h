@@ -27,7 +27,8 @@ void show_help();
 // A map loaded, to be drawn and walked. False if a blob is rejected. The game then puts its things
 // on it, and begins it:
 bool load(const level & l);
-// The player at the loaded map's start, walking, with banner shown a while (null for none; it is
+// The player at the loaded map's start, walking, in a new world (walk::begin: the game's bodies go in
+// after), with banner shown a while (null for none; it is
 // kept, not copied). The next camera steps through tour, tour_len of the map's cameras, or with
 // none through all of them.
 void begin(const char * banner, const int * tour = nullptr, int tour_len = 0);
