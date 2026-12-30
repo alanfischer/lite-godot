@@ -186,7 +186,10 @@ uint8_t face_frame[max_faces] EWRAM_BSS;
 // The depth of its first vertex past which each face is not drawn, in 16 map units, 255 never: where,
 // even at its nearest, its longest side is under speck_halves half pixels, or its next longest (sides
 // along the axes) under hair_halves. Far off, a wooden tower is a hundred such faces, each most of a face's work for a pixel or none.
-constexpr int speck_halves = 8, hair_halves = 2, gone_bits = 4;
+#ifndef SPECK_HALVES
+#define SPECK_HALVES 8
+#endif
+constexpr int speck_halves = SPECK_HALVES, hair_halves = 2, gone_bits = 4;
 uint8_t face_gone[max_faces] EWRAM_BSS;
 #endif
 // Bit n: node n is worth an occlusion test. A test costs a few hundred cycles and nearly always
@@ -915,12 +918,18 @@ inline view_pos view_at(int k) {
 	return { v.x, v.y, v.z };
 }
 
-constexpr int affine_err = 2;
+#ifndef AFFINE_ERR
+#define AFFINE_ERR 2 // these three (FLAT_SIZE, SPECK_HALVES) a slow machine's build can have higher
+#endif
+constexpr int affine_err = AFFINE_ERR;
 
 #ifndef RENDER_DEPTH
 // A face this few pixels across, each way, is drawn in its texture's average colour: near enough at
 // that size, and most of what a small face costs is setting its texture up.
-constexpr int flat_size = 8;
+#ifndef FLAT_SIZE
+#define FLAT_SIZE 8
+#endif
+constexpr int flat_size = FLAT_SIZE;
 uint8_t flat_texel[max_textures] EWRAM_BSS; // by texture: a palette index
 
 // These two only as a map loads, but for seconds if from the cartridge.
@@ -1417,6 +1426,30 @@ inline int face_verts(const uint16_t * fv, int n, int gone) {
 #endif
 
 #ifdef __arm__
+// DMA 3, words of 32 bits. The CPU waits till it is done, and no interrupt is taken: the strip's (HUD_STRIP) can't wait long,
+// so a little at a time with that.
+#ifdef HUD_STRIP
+constexpr uint32_t dma_most = 64;
+#else
+constexpr uint32_t dma_most = ~0u;
+#endif
+enum class dma : uint32_t { copy = 0x84000000, fill = 0x85000000 }; // fill: all of them the word at from
+__attribute__((always_inline)) inline void run_dma(dma what, const void * from, void * to, uint32_t words) {
+	volatile uint32_t * const dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
+	uint32_t src = reinterpret_cast<uint32_t>(from), dst = reinterpret_cast<uint32_t>(to);
+	const auto run = [&](uint32_t n) {
+		dma3[0] = src;
+		dma3[1] = dst;
+		dma3[2] = static_cast<uint32_t>(what) | n;
+	};
+	for (; words > dma_most; words -= dma_most, dst += 4 * dma_most) {
+		run(dma_most);
+		if (what == dma::copy)
+			src += 4 * dma_most;
+	}
+	run(words);
+}
+COLD void copy_words(const void * from, void * to, uint32_t words) { run_dma(dma::copy, from, to, words); }
 // Textures copied from the cartridge to where they read faster (texture_slots): the ones that lately cover most of the
 // screen, which on most maps are a few. First the slots, then those a frame draws that aren't in one, till there is no room.
 constexpr uint32_t texture_size = 64 * 64;
@@ -1460,10 +1493,7 @@ WARM void keep_textures() {
 			most = seen + i;
 	if (most && most->cells > least->cells + worth) {
 		least->t = most->t;
-		volatile uint32_t * const dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
-		dma3[0] = reinterpret_cast<uint32_t>(most->at);
-		dma3[1] = reinterpret_cast<uint32_t>(least->at);
-		dma3[2] = 0x84000000u | texture_size >> 2; // enable, 32 bit
+		copy_words(most->at, const_cast<uint8_t *>(least->at), texture_size >> 2);
 	}
 	for (int i = 0; i < num_slots; i++)
 		seen[i].cells = 0;
@@ -2618,11 +2648,8 @@ NOINLINE void fill_gaps(int y0, int y1, int index) {
 				*p++ = c;
 			int words = static_cast<int>(e - p) >> 1;
 #if defined(__arm__)
-			if (words) { // DMA 3, 32 bits a unit from a fixed source: the CPU waits till it is done
-				volatile uint32_t * dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
-				dma3[0] = reinterpret_cast<uint32_t>(&cc);
-				dma3[1] = reinterpret_cast<uint32_t>(p);
-				dma3[2] = 0x85000000u | static_cast<uint32_t>(words); // enable, 32 bit, source fixed
+			if (words) {
+				run_dma(dma::fill, &cc, p, static_cast<uint32_t>(words));
 				p += 2 * words;
 			}
 #else
@@ -2798,12 +2825,14 @@ COLD void set_view(int rows, int focal) {
 	// Column x looks atan((x + 1/2) / (width / 2) - 1) aside: the panorama's column c that way, from the
 	// view's left edge, is the last whose own left edge isn't past it.
 	constexpr int step = 1024 / map::sky_columns, eighth = map::sky_columns / 8;
-	for (int x = 0, c = 0; x < width; x++) {
+	static int made_for EWRAM_BSS; // the width: a view may only have other rows
+	for (int x = 0, c = 0; width != made_for && x < width; x++) {
 		const int32_t aside = 2 * x + 1 - width; // over width
 		while (c < 2 * eighth - 1 && sinq((c + 1 - eighth) * step) * width <= aside * cosq((c + 1 - eighth) * step))
 			c++;
 		sky_col[x] = static_cast<uint8_t>(c);
 	}
+	made_for = width;
 	sky_v_cy = INT32_MIN;
 }
 
@@ -2855,10 +2884,7 @@ COLD void drawing_code(bool in) {
 	}
 	if (to >= end)
 		return;
-	volatile uint32_t * dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
-	dma3[0] = reinterpret_cast<uint32_t>(from);
-	dma3[1] = reinterpret_cast<uint32_t>(to);
-	dma3[2] = 0x84000000u | static_cast<uint32_t>(end - to) >> 2; // enable, 32 bit
+	copy_words(from, to, static_cast<uint32_t>(end - to) >> 2);
 }
 #else
 inline void drawing_code(bool) {}

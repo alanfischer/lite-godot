@@ -28,14 +28,26 @@ namespace gba {
 constexpr uint32_t cpu_hz = 16777216;
 
 // The screen the vertical blank's interrupt (sound_gba.cpp's on_irq) shows next, if queued isn't
-// -1: platform_gba.cpp's buffer `queued`, by its DISPCNT and BG2's reference row (Q8). shown is the
-// buffer on the screen. Changed with the interrupt off.
+// -1: platform_gba.cpp's buffer `queued`, by its DISPCNT, BG2's reference row and its step down a line of the
+// screen (both Q8). shown is the buffer on the screen. Changed with the interrupt off.
 struct screen_switch {
 	uint16_t dispcnt;
 	int32_t bg2y;
+	uint16_t bg2pd;
 	int8_t queued, shown;
+	bool strip; // the text's strip (below) is on the screen
 };
-inline volatile screen_switch screens { 4 | 0x400, 0, -1, 0 };
+inline volatile screen_switch screens { 4 | 0x400, 0, 0x100, -1, 0, false };
+
+// The rows of the half-rows view, and with HUD_STRIP the strip of text (platform.h) below it and the next view. The screen has the
+// view on its first strip_line lines; at that one, black under every view, an interrupt has it go on from page 0's row strip_row,
+// black too, for the text below. The page's row past the last, on the screen's last line, is colour 0: black.
+#ifdef HUD_STRIP
+constexpr int half_rows = 64, strip_line = 128, strip_row = 129;
+constexpr int second_half = half_rows + 1; // the row of a page its second buffer of them starts at: a black one between
+#else
+constexpr int half_rows = 80, second_half = half_rows;
+#endif
 
 // Cart timings: ROM 3/1 wait states with the prefetch buffer on, as carts run. A flashcart with slow memory
 // may not let them be set, and stays at 4/2 (0x4000: SuperFW's): build with that to time what it does.

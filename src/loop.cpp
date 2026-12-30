@@ -55,6 +55,7 @@ struct frame_info {
 } info;
 uint32_t fps_frames, fps_us, shown_fps10 = 0; // fps averaged over half a second
 bool flying_now = false; // walking by default
+int view_step = 0, view_slow = 0, view_spare = 0; // fit_view's
 bool still_now = false; // the player stands as they are (hold_still)
 uint32_t tick_acc_us; // time not yet ticked
 
@@ -82,9 +83,22 @@ void settle() {
 	memcpy(flown_before, cam.pos, sizeof flown_before);
 }
 
-WARM_ARM void draw_hud(renderer::pixel * fb) {
-	char line[16], num[16];
-	hud::cat(hud::cat(line, hud::tenths(shown_fps10, num)), " FPS"); // the only line at the top
+// What is said and the frame rate, on the strip: the last line on its last, the one before beside the rate. How many are left to go
+// over the view, if there are more: the first ones.
+COLD int fill_strip(caption::rows & said) {
+	char rate[16];
+	const int rows = app::caption(said, caption::max_rows);
+	strip_text(0, rows == strip_lines ? said[0] : "", hud::tenths(shown_fps10, rate));
+	strip_text(1, rows ? said[rows - 1] : "");
+	return rows > strip_lines ? rows - 1 : 0;
+}
+
+#ifdef HUD_STRIP
+COLD // the text over the view is little then
+#else
+WARM_ARM
+#endif
+void draw_hud(renderer::pixel * fb) {
 #ifdef RENDER_DEPTH
 	// The text is marked nearest in the depth buffer, so the sprites drawn later stay behind it.
 	uint16_t * const over = renderer::zbuf;
@@ -92,16 +106,23 @@ WARM_ARM void draw_hud(renderer::pixel * fb) {
 	uint16_t * const over = nullptr;
 #endif
 	int top = 2; // the next line's row
-	hud::text(fb, 2, top, line, hud::white, over);
-	top += 12;
+	caption::rows said;
+	const bool strip = has_strip();
+	int rows = strip ? fill_strip(said) : 0;
+	if (!strip) {
+		char line[16], num[16];
+		hud::cat(hud::cat(line, hud::tenths(shown_fps10, num)), " FPS"); // the only line at the top
+		hud::text(fb, 2, top, line, hud::white, over);
+		top += 12;
+	}
 	// What is being said, at the bottom, above the key help while it shows, below the lines above.
 	int help_lines = 0;
 	while (help_lines < 4 && help(help_lines, flying_now))
 		help_lines++;
 	const int help_y = renderer::view_rows() - 12 * help_lines; // the key help, at the bottom
 	const int last = help_us ? help_y - 14 : renderer::view_rows() - 14;
-	caption::rows said;
-	const int rows = app::caption(said, (last - top) / 12 + 1);
+	if (!strip)
+		rows = app::caption(said, (last - top) / 12 + 1);
 	const int first_y = last - (rows - 1) * 12;
 	for (int i = 0; i < rows; i++)
 		hud::centred(fb, first_y + 12 * i, said[i], over);
@@ -242,13 +263,46 @@ void player(int32_t pos[3]) {
 		walk::origin(pos);
 }
 
+namespace {
+
+// The view shown with all its rows (step 0) or fewer (platform::view::fewer), and as wide a look down as with all.
+void take_step(int step) {
+	const platform::view & v = view_of(view_index);
+	view_step = step;
+	view_slow = view_spare = 0;
+	const int rows = step ? v.fewer[step - 1] : v.rows, focal = (v.focal * rows + v.rows / 2) / v.rows;
+#ifdef RENDER_WIDE
+	renderer::set_view(rows, focal, v.columns);
+#else
+	renderer::set_view(rows, focal);
+#endif
+}
+
+// The view has fewer rows (platform::view::fewer) while frames are slow, a step at a time: one down once two frames
+// running have taken too long, one up once eight have had time to spare. Not under a screen of the game's, nor the key help,
+// which wants the rows.
+void fit_view() {
+	constexpr uint32_t slow_us = 90000, spare_us = 70000;
+	constexpr int slow_frames = 2, spare_frames = 8;
+	constexpr int steps = sizeof platform::view::fewer / sizeof(int);
+	int step = view_step;
+	view_slow = info.frame_us > slow_us ? view_slow + 1 : 0;
+	view_spare = info.frame_us < spare_us ? view_spare + 1 : 0;
+	if (app::screen() || help_us)
+		step = 0;
+	else if (view_slow >= slow_frames && step < steps && view_of(view_index).fewer[step])
+		step++;
+	else if (view_spare >= spare_frames && step)
+		step--;
+	if (step != view_step)
+		take_step(step);
+}
+
+} // namespace
+
 void set_view(int v) {
 	view_index = v;
-#ifdef RENDER_WIDE
-	renderer::set_view(view_of(v).rows, view_of(v).focal, view_of(v).columns);
-#else
-	renderer::set_view(view_of(v).rows, view_of(v).focal);
-#endif
+	take_step(0);
 	show_view(v);
 }
 
@@ -337,6 +391,7 @@ bool frame() {
 			tick(tk, tp);
 		app::ticked();
 	}
+	fit_view();
 	if (ran)
 		info.tick_us = ticks_to_us(ticks() - t0) / ran;
 	if (app::screen()) {

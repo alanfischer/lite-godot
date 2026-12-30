@@ -6,6 +6,7 @@
 #     gdsub/errors.py, scripts outside the subset, are each refused;
 #   - a map's entities, packed by convert.py (entities.py; needs numpy and Pillow, as the converter
 #     does), read back by a game (entities.cpp);
+#   - its triggers, found by the tree the converter makes of them (triggers.py) and as they are moved (triggers.cpp);
 #   - a panorama of the sky, made by the converter (sky.py), and which of it each pixel shows (sky.cpp);
 #   - the engine and the PC tools compile with nothing of a game's but a player_config.h. They walk
 #     with hop-godot and pmove-godot: beside this checkout, as in a game's extern/, or where
@@ -56,6 +57,9 @@ if [ "$alone" = 1 ]; then echo "engine: compiles without a game"; else fail "the
 python3 "$here/entities.py" "$out/entities.bin"
 "$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -pedantic -I"$root/src" "$here/entities.cpp" -o "$out/entities"
 "$out/entities" "$out/entities.bin" || fail "entities.cpp"
+python3 "$here/triggers.py" "$out/triggers.bin"
+"$cxx" -std=c++17 -O1 -Wall -Wextra -Werror -pedantic -I"$root/src" "$here/triggers.cpp" -o "$out/triggers"
+"$out/triggers" "$out/triggers.bin" || fail "triggers.cpp"
 python3 "$here/sky.py" "$out/sky.bin" || fail "sky.py"
 for as in "" "-DRENDER_DEPTH -DRENDER_WIDE -DRENDER_LIGHT -DGROUND_SMOOTH"; do
     # shellcheck disable=SC2086

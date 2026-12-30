@@ -31,6 +31,9 @@ void set_palette(const uint16_t * colours);
 struct view {
 	int rows, focal, columns;
 	const char * label;
+	// For a slow machine: fewer rows of the same view, each step fewer, that the loop draws while the frames are slow; the
+	// platform stretches whatever renderer::view_rows() there are over the same screen. 0: no more steps.
+	int fewer[2] = {};
 };
 int num_views();
 const view & view_of(int v);
@@ -75,6 +78,16 @@ enum action : uint32_t {
 	act_use = 1u << 26, // pressed: work what the player looks at, where a game has something to
 };
 uint32_t actions();
+// With HUD_STRIP, below some of a machine's views, a strip of the screen for text, in the screen's own pixels however few rows the view has:
+// strip_lines lines of strip_columns letters. What is said, and the frame rate, go there and not over the view.
+constexpr int strip_lines = 2, strip_columns = 30;
+#ifdef HUD_STRIP
+bool has_strip(); // the view shown has one
+void strip_text(int line, const char * s, const char * corner = ""); // s in the middle; corner at the left, if there is room
+#else
+constexpr bool has_strip() { return false; }
+inline void strip_text(int, const char *, const char * = "") {}
+#endif
 // The keys, for the key help shown at the start: up to four short lines, upper case (the HUD's
 // font), for walking or flying. Null past the last.
 const char * help(int line, bool flying);

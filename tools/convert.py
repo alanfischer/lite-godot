@@ -57,6 +57,8 @@ What goes in, and how it changes on the way:
              see-through where it is palette colour 255: those texels are index 0.
   blends     for each way a rendermode mixes a brush with what is behind it, a 256 x 256 table: the
              colour of row its colour, column the one behind.
+  triggers   the entities called "trigger_" that are a piece of the map, in a tree by where they are, for a
+             game to find those someone is in without going through them all (map::trigger_node).
   entities   all of the map's, each with all its keys, for the game to read (map::entities): where it
              stands (its origin, Q16 map units), its yaw (1024 to a turn) and its BSP model worked
              out, and the keys as they are written. Maps repeat themselves (a TFC map's goals and
@@ -99,7 +101,7 @@ MAGIC = 0x31424157    # 'WAB1'
 # The blob's byte order: "<" for the GBA and the PC, ">" (--big-endian) for the fx-CG50's SH4, which
 # runs add-ins big-endian. The renderer reads the blob in place, so it must be in the CPU's order.
 OUT = "<"
-VERSION = 14
+VERSION = 15
 ENTITY = "3i2h2I2H"  # map.h: entity
 BRUSH = "14h"         # map.h: brush
 MAX_BLENDS = 15       # map.h: face_blend_shift, four bits
@@ -394,17 +396,19 @@ def render_look(e):
     return False if mode == 4 and amount == 255 else ("mix", amount, None)
 
 
+def blended(blend, src, dst):
+    """Colours src (float32) over dst, as blend (render_look) has it."""
+    a = blend[1] / 255
+    if blend[0] == "add":
+        return (src * a + dst).clip(0, 255)
+    over = src if blend[2] is None else np.broadcast_to(np.float32(blend[2]), src.shape)
+    return (over * a + dst * (1 - a)).clip(0, 255)
+
+
 def blend_table(palette, blend, reserve0):
     """The palette index of each colour (row) blended over each (column)."""
     src = palette.astype(np.float32)
-    dst = src[None, :, :]
-    a = blend[1] / 255
-    if blend[0] == "add":
-        out = src[:, None, :] * a + dst
-    else:
-        over = src if blend[2] is None else np.repeat(np.float32([blend[2]]), 256, 0)
-        out = over[:, None, :] * a + dst * (1 - a)
-    out = out.clip(0, 255)
+    out = blended(blend, src[:, None, :], src[None, :, :])
     index = nearest(palette[1:], out) + 1 if reserve0 else nearest(palette, out)
     return index.astype(np.uint8).tobytes()
 
@@ -559,12 +563,64 @@ def facing(e):
     return max(float(e.get("angle", 0)), 0.0)
 
 
+def origin_of(e):
+    """Where an entity is, turned."""
+    return turned(map(float, e.get("origin", "0 0 0").split()))
+
+
+def model_of(e):
+    """Which of the BSP's models an entity is, or -1."""
+    model = e.get("model", "")
+    return int(model[1:]) if model.startswith("*") else -1
+
+
+def bound_of(model, origin):
+    """Where a row of the models lump is, for an entity at origin (turned): its least x, y, z and its most, whole units."""
+    a, b = turned(model[0:3]), turned(model[3:6])
+    return [max(-32768, min(32767, round(pick(p, q) + o))) for pick in (min, max) for p, q, o in zip(a, b, origin)]
+
+
+def pack_triggers(ents, models):
+    """The triggers section (map.h's trigger_node), and how many nodes are in it."""
+    which, bounds = [], []
+    for i, e in enumerate(ents):
+        model = model_of(e)
+        if e.get("classname", "").startswith("trigger_") and 0 <= model < len(models):
+            which.append(i)
+            bounds.append(bound_of(models[model], origin_of(e)))
+
+    def around(some):
+        return ([min(bounds[t][k] for t in some) for k in range(3)] + [max(bounds[t][k] for t in some) for k in range(3, 6)])
+
+    def surface(some):
+        b = around(some)
+        x, y, z = (b[k + 3] - b[k] + 1 for k in range(3))
+        return x * y + y * z + z * x
+
+    rows = []
+
+    def add(some):
+        at = len(rows)
+        rows.append(None)
+        if len(some) > 1:  # parted where the two halves are least likely to be touched
+            ways = []
+            for k in range(3):
+                line = sorted(some, key=lambda t: (bounds[t][k] + bounds[t][k + 3], t))
+                ways += [(surface(line[:n]) * n + surface(line[n:]) * (len(line) - n), k, n, line) for n in range(1, len(line))]
+            _, _, n, line = min(ways)
+            add(line[:n])
+            add(line[n:])
+        rows[at] = struct.pack(OUT + "6hHH", *around(some), len(rows), some[0] if len(some) == 1 else 0xFFFF)
+
+    if which:
+        add(list(range(len(which))))
+    return b"".join(rows) + struct.pack(OUT + f"{len(which)}H", *which), len(rows)
+
+
 def pack_brush(model, origin, root, faces, convex):
     """map.h's brush: a row of the models lump, for an entity at origin (turned), with the node its faces
     hang from, how many it has, and whether it is convex."""
-    a, b = turned(model[0:3]), turned(model[3:6])
-    bound = [max(-32768, min(32767, round(pick(p, q) + o))) for pick in (min, max) for p, q, o in zip(a, b, origin)]
-    return struct.pack(OUT + BRUSH, *bound, *model[9:13], root, faces, convex, 0)
+    return struct.pack(OUT + BRUSH, *bound_of(model, origin), *model[9:13], root, faces, convex, 0)
 
 
 def pack_entities(ents, models, drawn):
@@ -592,9 +648,10 @@ def pack_entities(ents, models, drawn):
     rows, brushes = [], b""
     size = struct.calcsize(ENTITY)
     for i, e in enumerate(ents):
-        origin = turned(map(float, e.get("origin", "0 0 0").split()))
-        model = e.get("model", "")
-        model = int(model[1:]) if model.startswith("*") else 0 if e.get("classname") == "worldspawn" else -1
+        origin = origin_of(e)
+        model = model_of(e)
+        if model < 0 and e.get("classname") == "worldspawn":
+            model = 0
         words = 0
         if 0 <= model < len(models):
             words = (size * (len(ents) - i) + len(brushes)) // 4
@@ -709,6 +766,10 @@ def main():
     ap.add_argument("--water", type=float, default=-5.0, help="the water's level, metres")
     ap.add_argument("--lightmaps", nargs="?", type=int, const=1, choices=(1, 2), metavar="STEP",
                     help="also write each face's lightmap, every STEP luxels (1 or 2)")
+    ap.add_argument("--solid-water", nargs=3, type=int, metavar=("R", "G", "B"),
+                    help="func_water that is mixed with what is behind it drawn solid instead, mixed with this colour once and "
+                         "for all: see-through faces are drawn last and row by row, and a lake of them takes a slow machine "
+                         "longer than the rest of its valley")
     ap.add_argument("--style", action="append", type=light_style, default=[], metavar="STYLE=LETTER",
                     help="a lightstyle the map's scripts set, and to what: 42=f")
     ap.add_argument("--big-endian", action="store_true",
@@ -741,9 +802,8 @@ def main():
     models = bsp.rows("models")
     owner = {}
     for e in ents:
-        model = e.get("model", "")
-        if model.startswith("*") and 0 < int(model[1:]) < len(models):
-            owner[int(model[1:])] = e
+        if 0 < model_of(e) < len(models):
+            owner[model_of(e)] = e
     node_model = [0] * len(nodes)
     for m, row in enumerate(models[1:], 1):
         below = [row[9]]
@@ -806,6 +866,21 @@ def main():
             small.append((tw, th, rgb))
         else:
             small.append(downsample(rgb, w, h))
+    solid, made = {}, {}  # --solid-water: by face, its texture, made for it; and those by what they are made of
+    for ni, nd in enumerate(nodes if args.solid_water else ()):
+        for fi in range(nd[9], nd[9] + nd[10]):
+            look = looks[fi]
+            if look and look[0] and look[0][0] == "mix" and owner[node_model[ni]]["classname"] == "func_water":
+                key = texinfo[faces[fi][4]][8], look[0]
+                if key not in made:
+                    tw, th, rgb = small[key[0]]
+                    made[key] = len(small)
+                    small.append((tw, th, blended(look[0], np.float32(rgb), np.float32(args.solid_water)).round().astype(np.uint8)))
+                    tex_names.append(tex_names[key[0]])
+                    tex_src.append(tex_src[key[0]])
+                    tex_clear.append(None)
+                solid[fi] = made[key]
+                looks[fi] = False, look[1]
     blends = sorted({look[0] for look in looks.values() if look and look[0]}, key=repr)
     if len(blends) > MAX_BLENDS:
         sys.exit(f"the brush entities blend {len(blends)} ways: {MAX_BLENDS} at most")
@@ -926,7 +1001,7 @@ def main():
                     w = sum(areas[fi] for fi in members) or 1.0
                     light = sum(lights[fi] * areas[fi] for fi in members) / w
                 look = looks[members[0]]
-                if look[0]:
+                if look[0] or members[0] in solid:
                     light = None  # GoldSrc doesn't light what it blends
                 new_faces.append((nd[0], side, ti, poly, light, members, look, node_model[ni]))
         node_faces.append((first, len(new_faces) - first))
@@ -948,8 +1023,9 @@ def main():
                     own[f[7], v] = len(verts)
                     verts.append(verts[v])
                 f[3][k] = own[f[7], v]
-    for pl, side, ti, vlist, light, _, look, _ in new_faces:
+    for pl, side, ti, vlist, light, members, look, _ in new_faces:
         sx, sy, sz, so, tx, ty, tz, to, miptex, flags = texinfo[ti]
+        miptex = solid.get(members[0], miptex)
         w0, h0, _ = tex_src[miptex]
         tw, th, _ = small[miptex]
         ks, kt = tw / w0, th / h0
@@ -1108,6 +1184,7 @@ def main():
     sections["cameras"] = b"".join(
         struct.pack(OUT + "3ihh", *(q16(c) for c in turned((x, y, z))), turned_yaw(yaw), pitch) for x, y, z, yaw, pitch in cams)
     sections["entities"] = pack_entities(ents, models, drawn)
+    sections["triggers"], trigger_nodes = pack_triggers(ents, models)
     sections["blends"] = b"".join(blend_table(palette, b, bool(ground)) for b in blends)
     sections["fog"] = fog[0] if fog else b""
     sections["fogmaps"] = fog[1].tobytes() if fog else b""
@@ -1136,7 +1213,7 @@ def main():
               "fog": 1 if fog else 0, "fogmaps": FOG_LEVELS if fog else 0,
               "ground": 1 if ground else 0,
               "entities": len(ents), "lights": len(light_rows), "sky": 0 if panorama is None else 1,
-              "blends": len(blends)}
+              "blends": len(blends), "triggers": trigger_nodes}
     order = list(counts)
     header_size = 8 + 8 * len(order)
     body, offsets = b"", {}

@@ -11,7 +11,7 @@ where no map has one that is drawn.
 import argparse
 import struct
 
-MAGIC, VERSION = 0x31424157, 14  # map.h: blob_magic, blob_version
+MAGIC, VERSION = 0x31424157, 15  # map.h: blob_magic, blob_version
 NODES, LEAVES, FACES, TEXTURES, ENTITIES = 1, 2, 4, 7, 16  # map.h: sec_nodes and so on
 
 ap = argparse.ArgumentParser()

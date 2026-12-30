@@ -67,6 +67,7 @@ What only a machine has is kept from the rest: its start-up, screen, keys and so
 faces, spans, ground and hulls. The game's own Makefile says where its folder and maps are, includes it, and
 assembles its data. `gba.mk`'s first lines say what it needs, and Wanderyn's `gba/Makefile` is an example.
 Beside the files above, the game gives **`game_gba.h`**: how it starts, a frame of it, and the key help.
+Built with `HUD_STRIP`, what is said and the frame rate are in a strip below the first two views, not over them (`platform.h`).
 A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gba.h`.
 
 ## Files
@@ -88,6 +89,7 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `src/render.cpp`, `render.h`, `map.h` | the renderer and the map blob's layout |
 | `src/pushers.h` | sliding a brush entity with the players who stand on it or are in its way |
 | `src/brushes.h` | the map's brush entities: where each is, whether it is shown and solid |
+| `src/triggers.h` | the map's triggers: which of them a box touches, by a tree the converter makes, and the few that have moved from where it has them |
 | `src/ground.cpp`, `ground.h` | a terrain's columns (C loops; a GBA build brings its own ARM one), and for the GBA's sprites the ground's top in each column nearer than a depth (`watch`) |
 | `src/hud.cpp`, `hud.h` | the HUD font and the frame-rate text (`hud::tenths`) |
 | `src/flight.h` | turning, looking and flying |
@@ -100,7 +102,7 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `src/resources.h` | the resource pack: assets kept beside a build rather than in it (a file beside the calculator's add-in): sprite sheets and pictures |
 | `tools/gdsub.py` | a subset of GDScript to C++ (below) |
 | `src/host_file.h` | reading a file on the PC |
-| `tools/convert.py`, `ground.py` | BSP + WAD (and a terrain mesh) to the map blob, with all its entities, `--big-endian` and `--lightmaps` for the calculator |
+| `tools/convert.py`, `ground.py` | BSP + WAD (and a terrain mesh) to the map blob, with all its entities, `--big-endian` and `--lightmaps` for the calculator, `--solid-water R G B` for see-through water drawn solid, mixed with that colour |
 | `tools/sky.py` | for `convert.py --panorama`: the map's sky as a picture all the way round, from its skybox or, without one, of drifting clouds |
 | `tools/sprites.py` | sprite sheets to sprite data, 15 colours a sheet: `--big-endian` for the calculator |
 | `tools/image.py` | a picture to 16 colours for the resource pack, `--big-endian` for the calculator |

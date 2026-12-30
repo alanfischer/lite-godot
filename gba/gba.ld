@@ -29,6 +29,7 @@ SECTIONS {
         .iwram_physics {
             __iwram_physics_start = .;
             INCLUDE physics.ld
+            *(.iwram_physics.inline.*)
             . = ALIGN(4);
             __iwram_physics_end = .;
         }

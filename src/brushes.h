@@ -36,7 +36,7 @@ struct state {
 	one list[max];
 	int count, left_out;
 };
-inline state now EWRAM_INLINE;
+inline state now EWRAM_INLINE(brushes);
 
 // The one that is entity e, or null.
 inline one * of_entity(const map::entity * e) {
@@ -53,8 +53,7 @@ inline void put(one & b, const int32_t off[3]) {
 		const int32_t to = b.is->pos[i] + off[i];
 		same = same && to == b.at[i];
 		b.at[i] = to;
-		b.mins[i] = static_cast<int16_t>(b.shape->mins[i] + (off[i] >> 16));
-		b.maxs[i] = static_cast<int16_t>(b.shape->maxs[i] + ((off[i] + 0xFFFF) >> 16));
+		map::moved_bound(*b.shape, i, off[i], b.mins[i], b.maxs[i]);
 	}
 	b.moved = b.moved || !same;
 }
@@ -113,7 +112,7 @@ inline bool stands(const map::entity & e) {
 }
 
 // The map's, as it begins: once as it loads. Both the renderer and the walk ask, whichever a build has.
-COLD_INLINE inline void find(const uint8_t * map) {
+COLD_INLINE(brushes) inline void find(const uint8_t * map) {
 	now.count = now.left_out = 0;
 	int n;
 	const map::entity * e = map::entities(map, n);
