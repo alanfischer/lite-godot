@@ -71,7 +71,7 @@ godot="${GODOT:-$(command -v godot || command -v godot4 || true)}"
 if [ -n "$godot" ]; then
     # Outside any project, so nothing but the scripts named loads.
     mkdir -p "$out/empty"
-    (cd "$out/empty" && "$godot" --headless --script "$here/gdsub/run_sample.gd" -- "$here/gdsub/sample.gd" 2>&1 |
+    (cd "$out/empty" && "$godot" --headless --script "$here/gdsub/run_sample.gd" -- "$here/gdsub/sample_body.gd" 2>&1 |
         grep -v '^Godot Engine\|^$' || true) > "$out/sample.gd.txt"
     if cmp -s "$out/sample.cpp.txt" "$out/sample.gd.txt"; then
         echo "gdsub: the sample says the same in C++ and in Godot"

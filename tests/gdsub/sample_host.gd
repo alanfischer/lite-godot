@@ -2,6 +2,11 @@ extends RefCounted
 ## The host of sample.gd: what it can call, in Godot. sample.cpp has its twin for the C++.
 
 var lines := PackedStringArray()
+var held: Vector3
+var ready: bool = false:
+	set(value):
+		ready = value
+var _people: Array[Node3D] = [Node3D.new(), Node3D.new(), Node3D.new(), Node3D.new()]
 
 
 func run() -> void:
@@ -27,3 +32,17 @@ func corner(k: int) -> Vector3:
 
 func out_bool(b: bool) -> void:
 	lines.append("true" if b else "false")
+
+
+func someone(k: int) -> Node3D:
+	return _people[k]
+
+
+func name_of(who: Node3D) -> int:
+	return _people.find(who)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		for one in _people:
+			one.free()

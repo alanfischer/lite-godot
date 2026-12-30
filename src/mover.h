@@ -60,7 +60,7 @@ inline bool near(const int32_t p[3], const int32_t feet[3]) {
 }
 
 // A tick of a body: pmove's ticks, 50 ms at most each, from feet with vel, wishing across
-// the ground at vel's own speed and way (creature.gd's _steer_toward_velocity), under gravity
+// the ground at vel's own speed and way (as addons/lite/actor.gd's _movement does), under gravity
 // if it falls; then feet and vel where pmove left them. floor: it stands on something; wall: what
 // was in its way took half its speed or more; either may be null. It can't push the player, and
 // the player can't push it.

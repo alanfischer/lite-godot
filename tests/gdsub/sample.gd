@@ -1,4 +1,5 @@
-extends "sample_host.gd"
+@abstract
+extends "sample_base.gd"
 ## Every construct in gdsub's subset, once: Godot runs it (run_sample.gd) and so does the C++
 ## gdsub.py makes of it (sample.cpp), and ../run.sh checks that they print the same.
 
@@ -85,6 +86,7 @@ func run() -> void:
 		out(2)
 	else:
 		out(3)
+	kin()
 	match count:
 		1, 2, 3:
 			out(100)
@@ -125,3 +127,37 @@ func scaled(k: int) -> float:
 	var r := STEP_SIZE * k
 	r -= 0.125
 	return r / 2
+
+
+# What sample_base.gd gives, what this overrides of it, and what the body or the host does.
+
+func kin() -> void:
+	out(BASE_STEPS)
+	out(climb(2))  # the base's, by this script's stride()
+	out(deeper(1))  # this one's, the base's, and the base's own way of saying it
+	out(whose())
+	held = Vector3(1.0, 2.0, -2.0)
+	held += Vector3.UP * 0.5
+	out_vec(held)
+	out_vec((held - Vector3.UP * 0.5).normalized() * 3.0)
+	out_vec(Vector3.ZERO.normalized())
+	ready = not ready
+	out_bool(ready)
+	out_bool(friend == null)
+	friend = someone(2)
+	out_bool(friend != null)
+	out(name_of(friend))
+	out_bool(friend == someone(2))
+	out_bool(friend == someone(3))
+	var other: Node3D = null
+	out_bool(friend != other)
+	friend = other
+	out_bool(friend == null)
+
+
+func stride() -> int:
+	return super.stride() + 3
+
+
+func deeper(k: int) -> int:
+	return super.deeper(k) * 10 + k

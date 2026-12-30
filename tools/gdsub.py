@@ -4,8 +4,8 @@
     gdsub.py script.gd out.h --namespace story [--check] [--forward]
 
 The script stays the one copy: Godot runs it as it is, and the C++ this writes runs it on the
-GBA, the calculator, a server. It must extend a host script by path (extends "host.gd"): the
-host's functions are what the script can call, the C++ host is a class with the same functions,
+GBA, the calculator, a server. It must extend a host script by path (extends "host.gd", or
+"res://host.gd"): the host's functions are what the script can call, the C++ host is a class with the same functions,
 and the script becomes a class template over it:
 
     enum Step : uint8_t { ... };                  // the script's enums and plain constants
@@ -36,10 +36,28 @@ The subset, and its C++:
 
     Vector3 is Host::vec, a type the host gives, as it gives real: Vector3(x, y, z) of
     floats, ZERO, UP, DOWN, LEFT, RIGHT, FORWARD and BACK, + and - and unary -, times a float,
-    a.distance_to(b), a.length(), and reading a.x, a.y and a.z (writing one isn't in the subset).
+    a.distance_to(b), a.length(), a.normalized(), and reading a.x, a.y and a.z (writing one isn't in the subset).
     They are in Godot's axes, y up, in every host, though a host may hold them in a scale of its
     own. Host::vec needs those operators (vec * real) and functions, to start at zero, and
     make(real, real, real), get_x(), get_y() and get_z().
+
+A script may extend another script of the subset (extends "creature.gd"), which extends the host
+or yet another. A host is where the chain ends: it extends no path, but a class (RefCounted, a node).
+The C++ is one class with the whole chain in it, each function as the last script to define it has it,
+so the base's calls reach what a script overrides, as in Godot, with nothing virtual; super.f() is
+the version before.
+
+    @abstract func f(a: T) -> T   something the script needs that is each build's own: in Godot
+                                  whatever extends the script defines it, and in C++ the host does
+    Node3D                        someone else, or null: Host::node, a type the host gives, which
+                                  starts as nobody and needs == and !=. The script keeps one,
+                                  compares it, and hands it to the host's functions; nothing more
+
+A host's variables can be read and written, if they say their type (var solid: bool). A host that is a
+PmoveCharacter3D (addons/lite/actor.gd) also has global_position, velocity, visible and on_floor.
+
+Arguments that call what has an effect (dice, say) belong in variables first: C++ doesn't say
+which argument of a call is worked out first.
 
 Anything outside the subset is an error, with the script's file and line: arrays,
 dictionaries, strings, signals, await, nodes. A host may take or give them later, as types of
@@ -298,7 +316,11 @@ class Cursor:
         if t.kind == "name":
             if t.text in ("true", "false"):
                 return Node("bool", self.number, value=t.text == "true")
-            if t.text in ("null", "self", "super", "await", "preload", "load", "func"):
+            if t.text == "null":
+                return Node("null", self.number)
+            if t.text == "super" and self.at("."):
+                return Node("super", self.number)
+            if t.text in ("self", "super", "await", "preload", "load", "func"):
                 self.fail(f"{t.text!r} is not in the subset")
             return Node("name", self.number, name=t.text)
         if t.text == "(":
@@ -327,7 +349,9 @@ def parse_type(c, host=False):
 
 class Script:
     def __init__(self):
-        self.extends = None
+        self.path = None
+        self.extends = None  # the path of what it extends
+        self.base = None  # or, a host's, the class
         self.class_name = None
         self.enums = []  # Node(enum)
         self.consts = []  # Node(const)
@@ -342,6 +366,7 @@ def parse(text, path, host=False):
     A host's bodies are its own business, and may be any GDScript."""
     lines = read_lines(text, path)
     s = Script()
+    s.path = path
     doc = []
     i = 0
     while i < len(lines):
@@ -362,12 +387,22 @@ def parse(text, path, host=False):
             i += 1
             continue
         c = Cursor(ln.toks, path, ln.number)
+        abstract = False
+        if not host and c.at("@") and c.peek(1) is not None and c.peek(1).text == "abstract":
+            c.i += 2
+            if c.done():  # of the class under it
+                i += 1
+                continue
+            abstract = True
+            if not c.at("func", "class_name"):
+                c.fail("only a class or a function is abstract")
         word = c.peek().text
         if word == "extends":
             c.take("extends")
             t = c.peek()
             if t is None or t.kind != "string":
                 if host:
+                    s.base = t.text if t else None
                     i += 1
                     continue
                 c.fail('extend the host by its path: extends "host.gd"')
@@ -464,6 +499,14 @@ def parse(text, path, host=False):
                 ret = parse_type(c, host)
             elif not host:
                 c.fail(f"give {name} a return type (-> void)")
+            if abstract:
+                c.end()
+                n = Node("func", ln.number, name=name, params=params, ret=ret, body=[], doc=doc[:], abstract=True)
+                s.funcs.append(n)
+                s.order.append(n)
+                doc = []
+                i += 1
+                continue
             c.expect(":")
             body = []
             j = i + 1
@@ -476,7 +519,7 @@ def parse(text, path, host=False):
                 block_lines, j = block(lines, i + 1, 0)
                 if not host:
                     body = statements(block_lines, path)
-            n = Node("func", ln.number, name=name, params=params, ret=ret, body=body, doc=doc[:])
+            n = Node("func", ln.number, name=name, params=params, ret=ret, body=body, doc=doc[:], abstract=False)
             s.funcs.append(n)
             s.order.append(n)
             i = j
@@ -676,35 +719,106 @@ def statement_of(c, path, number, lines):
 
 # --- types and C++ ----------------------------------------------------------------------------
 
-INT, BOOL, REAL, VOID, VEC = "int", "bool", "float", "void", "Vector3"
+INT, BOOL, REAL, VOID, VEC, NODE, NULL = "int", "bool", "float", "void", "Vector3", "Node3D", "null"
 # What a Vector3 can be asked: its parameters' types and its result's.
 VEC_PARTS = ("x", "y", "z")
 VEC_NAMED = {"ZERO": (0, 0, 0), "UP": (0, 1, 0), "DOWN": (0, -1, 0), "LEFT": (-1, 0, 0), "RIGHT": (1, 0, 0),
              "FORWARD": (0, 0, -1), "BACK": (0, 0, 1)}
-VEC_FUNCS = {"distance_to": ([VEC], REAL), "length": ([], REAL)}
+VEC_FUNCS = {"distance_to": ([VEC], REAL), "length": ([], REAL), "normalized": ([], VEC)}
+# The variables a host has from the class it extends, without declaring them.
+BASE_VARS = {"PmoveCharacter3D": {"global_position": VEC, "velocity": VEC, "visible": BOOL, "on_floor": BOOL}}
+
+
+def nodes_in(x):
+    """Every Node in a tree of them."""
+    if isinstance(x, Node):
+        yield x
+        for v in list(x.__dict__.values()):
+            yield from nodes_in(v)
+    elif isinstance(x, (list, tuple)):
+        for v in x:
+            yield from nodes_in(v)
 
 
 class Writer:
-    def __init__(self, script, host, path, namespace, forward=False):
-        self.s, self.host, self.path, self.ns = script, host, path, namespace
+    def __init__(self, chain, host, namespace, forward=False):
+        """chain: the scripts from the one that extends the host to the one asked for."""
+        self.chain, self.host, self.ns = chain, host, namespace
+        self.s = chain[-1]
+        self.path = self.s.path  # of the script being written: fail()'s
+        self.level = len(chain) - 1  # and its place in the chain
         self.forward = forward
-        self.enums = {e.name: e for e in script.enums}
+        self.enums = {}
         self.values = {}  # C++ enumerator -> enum, for clashes
-        for e in script.enums:
-            for v, _ in e.values:
-                if v in self.values:
-                    self.fail(e, f"{e.name}.{v} and {self.values[v]}.{v} would be the same name in C++")
-                self.values[v] = e.name
+        declared = {}
+        for script in chain:
+            self.path = script.path
+            for d in script.enums + script.consts + script.vars:
+                if d.name in declared:
+                    self.fail(d, f"{declared[d.name]} has a {d.name} already")
+            for d in script.enums + script.consts + script.vars:
+                declared[d.name] = os.path.basename(script.path)
+            for e in script.enums:
+                self.enums[e.name] = e
+                for v, _ in e.values:
+                    if v in self.values:
+                        self.fail(e, f"{e.name}.{v} and {self.values[v]}.{v} would be the same name in C++")
+                    self.values[v] = e.name
         self.host_funcs = {f.name: f for f in host.funcs if not f.name.startswith("_")}
-        self.host_vars = {v.name: v for v in host.vars if not v.name.startswith("_")}
-        self.funcs = {f.name: f for f in script.funcs}
+        self.host_vars = {v.name: v.type for v in host.vars if not v.name.startswith("_")}
+        self.host_vars.update(BASE_VARS.get(host.base, {}))
+        self.versions = {}  # name -> [(level, func)], the base's first
+        for level, script in enumerate(chain):
+            self.path = script.path
+            for f in script.funcs:
+                have = self.versions.setdefault(f.name, [])
+                if have and ([t for _, t in have[-1][1].params], have[-1][1].ret) != ([t for _, t in f.params], f.ret):
+                    self.fail(f, f"{f.name} overrides {os.path.basename(chain[have[-1][0]].path)}'s, which takes or gives something else")
+                have.append((level, f))
+        self.funcs = {}  # the last to define each
+        for name, have in self.versions.items():
+            if have[-1][1].abstract:
+                self.path = chain[have[-1][0]].path
+                if name in self.host_funcs:
+                    self.fail(have[-1][1], f"the host has a {name}() already")
+                self.host_funcs[name] = have[-1][1]
+            else:
+                self.funcs[name] = have[-1][1]
+        self.path = self.s.path
         self.consts = {}  # name -> type
         self.members = {}  # name -> type
         self.scopes = []
         self.ret = None
-        self.cls = class_name(script, path)
+        self.cls = class_name(self.s, self.path)
+        if forward and (len(chain) > 1 or any(f.abstract for f in self.s.funcs)):
+            raise Error(f"{self.path}: --forward is for a script with a host of its own")
         # Whether the C++ names Host::vec: the script does (ctype), or the host --forward writes.
         self.vecs = forward and any(VEC in [f.ret] + [p for _, p in f.params] for f in self.host_funcs.values())
+        self.nodes = False  # and Host::node
+
+    def before(self, name, level):
+        """The version of a function that super reaches from the script at level: (its level, it)."""
+        for at, f in reversed(self.versions.get(name, [])):
+            if at < level and not f.abstract:
+                return at, f
+        return None
+
+    def reached(self):
+        """The overridden versions some super call reaches: {(level, name)}."""
+        out = set()
+        todo = [(at, f) for have in self.versions.values() for at, f in have[-1:]]
+        while todo:
+            level, f = todo.pop()
+            for n in nodes_in(f.body):
+                if n.kind == "attr" and isinstance(n.obj, Node) and n.obj.kind == "super":
+                    b = self.before(n.name, level)
+                    if b and (b[0], n.name) not in out:
+                        out.add((b[0], n.name))
+                        todo.append(b)
+        return out
+
+    def old_name(self, level, name):
+        return f"{name}_in_{class_name(self.chain[level], self.chain[level].path)}"
 
     def fail(self, node, msg):
         raise Error(f"{self.path}:{node.line}: {msg}")
@@ -724,16 +838,25 @@ class Writer:
         if t == VEC:
             self.vecs = True
             return "vec"
+        if t == NODE:
+            self.nodes = True
+            return "node"
         if t in self.enums:
             return t
         self.fail(node, f"{t} is not a type in the subset")
 
     def type_of_name(self, t, node):
-        if t in (INT, BOOL, REAL, VOID, VEC) or t in self.enums:
+        if t in (INT, BOOL, REAL, VOID, VEC, NODE) or t in self.enums:
             return t
         if t == "Variant" or t is None:
             return None
         self.fail(node, f"{t} is not a type in the subset")
+
+    def host_var(self, name, node):
+        t = self.type_of_name(self.host_vars[name], node)
+        if t is None:
+            self.fail(node, f"the host's {name} needs its type written out")
+        return t
 
     # An expression's C++ and its type.
     def expr(self, e):
@@ -744,6 +867,9 @@ class Writer:
             return f"Host::lit({e.text if '.' in e.text or 'e' in e.text.lower() else e.text + '.0'})", REAL
         if k == "bool":
             return ("true" if e.value else "false"), BOOL
+        if k == "null":
+            self.nodes = True
+            return "node {}", NULL
         if k == "name":
             n = e.name
             for scope in reversed(self.scopes):
@@ -754,7 +880,7 @@ class Writer:
             if n in self.consts:
                 return self.cname(n), self.consts[n]
             if n in self.host_vars:
-                return f"this->{n}", self.type_of_name(self.host_vars[n].type, e)
+                return f"this->{n}", self.host_var(n, e)
             if n in self.funcs or n in self.host_funcs:
                 self.fail(e, f"call {n}()")
             if n in self.enums:
@@ -837,6 +963,10 @@ class Writer:
             self.need_bool(e, bt)
             return f"{pa} {op} {pb}", BOOL
         if op in ("==", "!=", "<", "<=", ">", ">="):
+            if NODE in (at, bt) or NULL in (at, bt):
+                if op not in ("==", "!=") or not {at, bt} <= {NODE, NULL}:
+                    self.fail(e, f"can't compare {at} with {bt}")
+                return f"{pa} {op} {pb}", BOOL
             ok = at == bt or {at, bt} <= {INT, REAL} or (at in self.enums and bt == INT) or (bt in self.enums and at == INT)
             if not ok or at == VEC:
                 self.fail(e, f"can't compare {at} with {bt}")
@@ -853,7 +983,7 @@ class Writer:
             if op == "*" and INT in (at, bt):
                 self.fail(e, "a Vector3 times a float: write the int as a float")
             self.fail(e, f"no {op} for {at} and {bt} in the subset")
-        if at in self.enums or bt in self.enums or BOOL in (at, bt):
+        if at in self.enums or bt in self.enums or {BOOL, NODE, NULL, VOID} & {at, bt}:
             self.fail(e, f"no {op} for {at} and {bt}")
         if at == INT and bt == INT:
             return f"{pa} {op} {pb}", INT
@@ -874,6 +1004,12 @@ class Writer:
             if e.args:
                 self.fail(e, "size() takes nothing")
             return f"{e.fn.obj.name}_size", INT
+        if e.fn.kind == "attr" and e.fn.obj.kind == "super":
+            n = e.fn.name
+            b = self.before(n, self.level)
+            if not b:
+                self.fail(e, f"no script this one extends has a {n}() to call")
+            return self.call_of(e, n, b[1], "", self.old_name(b[0], n))
         if e.fn.kind == "attr" and not (e.fn.obj.kind == "name" and (e.fn.obj.name in self.enums or e.fn.obj.name == VEC)):
             return self.vec_call(e)
         if e.fn.kind == "name" and e.fn.name == VEC:
@@ -891,6 +1027,9 @@ class Writer:
             f, prefix = self.host_funcs[n], "this->"
         else:
             self.fail(e, f"{n}() isn't a function of the script or its host")
+        return self.call_of(e, n, f, prefix, self.cname(n))
+
+    def call_of(self, e, n, f, prefix, name):
         if len(e.args) != len(f.params):
             self.fail(e, f"{n}() takes {len(f.params)} argument(s)")
         args = []
@@ -903,7 +1042,7 @@ class Writer:
         ret = self.type_of_name(f.ret, e) if prefix == "" else host_type(f.ret)
         if ret is None:
             self.fail(e, f"{n}() gives a {f.ret}, which is not in the subset")
-        return f"{prefix}{self.cname(n)}({', '.join(args)})", ret
+        return f"{prefix}{name}({', '.join(args)})", ret
 
     def vec_call(self, e):
         """a.distance_to(b): a function of a Vector3's."""
@@ -957,6 +1096,8 @@ class Writer:
             want = self.type_of_name(st.type, st) if st.type else t
             if want == VOID:
                 self.fail(st, "nothing to keep")
+            if want == NULL:
+                self.fail(st, f"give {st.name} a type")
             if not compatible(want, t, self.enums):
                 self.fail(st, f"{st.name} is {want}, not {t}")
             if any(st.name in s for s in self.scopes) or st.name in self.members:
@@ -966,6 +1107,7 @@ class Writer:
         elif k == "assign":
             n = st.target
             t = None
+            to = self.cname(n)
             for scope in reversed(self.scopes):
                 if n in scope:
                     t = scope[n]
@@ -975,6 +1117,9 @@ class Writer:
                     t = self.members[n]
                 elif n in self.consts:
                     self.fail(st, f"{n} is a constant")
+                elif n in self.host_vars:
+                    t = self.host_var(n, st)
+                    to = f"this->{n}"
                 else:
                     self.fail(st, f"{n} isn't a variable of the script")
             v, vt = self.expr(st.value)
@@ -987,9 +1132,9 @@ class Writer:
                 if rt != t:
                     self.fail(st, f"{n} {st.op} gives a {rt}")
                 if t == VEC:  # Host::vec needs no operators of its own for these
-                    out.append(f"{pad}{self.cname(n)} = {whole};{self.tail(st)}")
+                    out.append(f"{pad}{to} = {whole};{self.tail(st)}")
                     return
-            out.append(f"{pad}{self.cname(n)} {st.op} {v};{self.tail(st)}")
+            out.append(f"{pad}{to} {st.op} {v};{self.tail(st)}")
         elif k == "expr":
             v, _ = self.expr(st.value)
             out.append(f"{pad}{v};{self.tail(st)}")
@@ -1065,15 +1210,25 @@ class Writer:
         else:
             self.fail(st, f"not in the subset: {k}")
 
-    def write(self, script_rel, host_rel):
+    def write(self, script_rels, host_rel):
+        """The header. script_rels: the chain's paths, as the header names them."""
         s = self.s
+        script_rel = script_rels[-1]
         top, members = [], []
+        whole = [(script, d) for script in self.chain for d in script.order]
+
+        def each(kind):
+            """The chain's declarations of a kind, the base's first, fail() pointing at each."""
+            for script, d in whole:
+                if d.kind == kind:
+                    self.path = script.path
+                    yield d
 
         def doc_lines(node, pad=""):
             return [f"{pad}// {d[2:].strip()}" if d[2:].strip() else f"{pad}//" for d in node.doc]
 
         # Enums and the constants that don't need the host: the namespace's.
-        for e in s.enums:
+        for e in each("enum"):
             top += doc_lines(e)
             hi = max(v for _, v in e.values)
             lo = min(v for _, v in e.values)
@@ -1087,10 +1242,7 @@ class Writer:
                 names = ", ".join(f'"{v}"' for v, _ in e.values)
                 top.append(f"constexpr const char * {e.name}_names[] = {{ {names} }};")
             top.append("")
-        for c in s.consts:
-            self.consts[c.name] = None
-        for c in s.consts:
-            del self.consts[c.name]
+        for c in each("const"):
             v, t = self.expr(c.value)
             want = self.type_of_name(c.type, c) if c.type else t
             if not compatible(want, t, self.enums):
@@ -1109,12 +1261,12 @@ class Writer:
             top.append("")
         if members:
             members.append("")
-        for vdecl in s.vars:
+        for vdecl in each("var"):
             if vdecl.value is None:
                 if vdecl.type is None:
                     self.fail(vdecl, f"give {vdecl.name} a type or a value")
                 t = self.type_of_name(vdecl.type, vdecl)
-                v = {INT: "0", BOOL: "false", REAL: "Host::lit(0.0)", VEC: "vec {}"}.get(t, f"static_cast<{t}>(0)")
+                v = {INT: "0", BOOL: "false", REAL: "Host::lit(0.0)", VEC: "vec {}", NODE: "node {}"}.get(t, f"static_cast<{t}>(0)")
             else:
                 v, t = self.expr(vdecl.value)
                 if vdecl.type:
@@ -1122,14 +1274,29 @@ class Writer:
                     if not compatible(want, t, self.enums):
                         self.fail(vdecl, f"{vdecl.name} is {want}, not {t}")
                     t = want
+            if t == NULL:
+                self.fail(vdecl, f"give {vdecl.name} a type")
             if vdecl.name in self.host_funcs or vdecl.name in self.host_vars:
                 self.fail(vdecl, f"the host has a {vdecl.name} already")
             self.members[vdecl.name] = t
             members += doc_lines(vdecl, "\t")
             members.append(f"\t{self.ctype(t, vdecl)} {self.cname(vdecl.name)} = {v};{self.tail(vdecl)}")
-        if s.vars:
+        if self.members:
             members.append("")
-        for f in s.funcs:
+        reached = self.reached()
+        said = 0 if len(self.chain) > 1 else -1  # the script whose functions these are, said once
+        for level, f in ((at, f) for at, script in enumerate(self.chain) for f in script.funcs):
+            self.path, self.level = self.chain[level].path, level
+            name = self.cname(f.name)
+            if f.abstract:
+                continue
+            if f is not self.funcs.get(f.name):
+                if (level, f.name) not in reached:
+                    continue
+                name = self.old_name(level, f.name)
+            if said >= 0 and level >= said:
+                members += [f"\t// --- {script_rels[level]}'s", ""]
+                said = level + 1
             if f.name in self.host_funcs and f.name != "run":
                 h = self.host_funcs[f.name]
                 if len(h.params) != len(f.params):
@@ -1139,10 +1306,11 @@ class Writer:
             for pname, ptype in f.params:
                 t = self.type_of_name(ptype, f)
                 params[pname] = t
-                plist.append(f"{self.ctype(t, f)} {self.cname(pname)}")
+                unused = "[[maybe_unused]] " if pname.startswith("_") else ""
+                plist.append(f"{unused}{self.ctype(t, f)} {self.cname(pname)}")
             self.ret = self.type_of_name(f.ret, f)
             members += doc_lines(f, "\t")
-            members.append(f"\t{self.ctype(self.ret, f)} {self.cname(f.name)}({', '.join(plist)}) {{")
+            members.append(f"\t{self.ctype(self.ret, f)} {name}({', '.join(plist)}) {{")
             body = []
             self.block(f.body, 2, body, params)
             members += body
@@ -1151,8 +1319,9 @@ class Writer:
         while members and members[-1] == "":
             members.pop()
 
+        on = "".join(f", on {r}" for r in reversed(script_rels[:-1]))
         head = [
-            f"// Made by lite-godot's tools/gdsub.py from {script_rel}, whose host is {host_rel}: edit",
+            f"// Made by lite-godot's tools/gdsub.py from {script_rel}{on}, whose host is {host_rel}: edit",
             "// those, not this. gdsub.py --check says whether it is up to date.",
             "//",
         ] + [f"//{d[2:]}".rstrip() for d in s.doc] + [
@@ -1164,7 +1333,8 @@ class Writer:
         ]
         body = top + [f"template <typename Host> struct {self.cls} : Host {{",
                       "\tusing real = typename Host::real;"] + (
-                          ["\tusing vec = typename Host::vec;"] if self.vecs else []) + [
+                          ["\tusing vec = typename Host::vec;"] if self.vecs else []) + (
+                          ["\tusing node = typename Host::node;"] if self.nodes else []) + [
                       "\tusing Host::Host;",
                       ""] + members + ["};", ""] + (self.forwarder(host_rel) if self.forward else []) + [
                           f"}} // namespace {self.ns}", ""]
@@ -1210,13 +1380,15 @@ class Writer:
 def host_type(t):
     """A host function's parameter or result, as the subset sees it: the host may take an int
     where the script passes an enum."""
-    return {"int": INT, "bool": BOOL, "float": REAL, "void": VOID, "Vector3": VEC}.get(t)
+    return {"int": INT, "bool": BOOL, "float": REAL, "void": VOID, "Vector3": VEC, "Node3D": NODE}.get(t)
 
 
 def compatible(want, got, enums):
     if want == got:
         return True
     if want == INT and got in enums:
+        return True
+    if want == NODE and got == NULL:
         return True
     return False
 
@@ -1239,6 +1411,27 @@ def project_root(path):
         d = up
 
 
+def read_chain(path, root):
+    """The script at path, before it the scripts it extends, and the host they come to."""
+    chain = []
+    while True:
+        text = open(path).read()
+        if chain:
+            host = parse(text, path, host=True)
+            if not host.extends:
+                return chain, host
+        script = parse(text, path)
+        if not script.extends:
+            raise Error(f'{path}: extend a host script by its path: extends "host.gd"')
+        chain.insert(0, script)
+        if script.extends.startswith("res://"):
+            path = os.path.join(root, script.extends[len("res://"):])
+        else:
+            path = os.path.normpath(os.path.join(os.path.dirname(path), script.extends))
+        if any(c.path == path for c in chain):
+            raise Error(f"{path}: extends itself")
+
+
 def main():
     ap = argparse.ArgumentParser(description="A subset of GDScript, turned into C++.")
     ap.add_argument("script")
@@ -1251,15 +1444,10 @@ def main():
                     "Godot project's folder, the nearest above the script with a project.godot)")
     a = ap.parse_args()
     try:
-        text = open(a.script).read()
-        script = parse(text, a.script)
-        if not script.extends:
-            raise Error(f'{a.script}: extend a host script by its path: extends "host.gd"')
-        host_path = os.path.join(os.path.dirname(a.script), script.extends)
-        host = parse(open(host_path).read(), host_path, host=True)
         root = a.root or project_root(a.script)
         rel = lambda p: os.path.relpath(p, root).replace(os.sep, "/")
-        out = Writer(script, host, a.script, a.namespace, a.forward).write(rel(a.script), rel(host_path))
+        chain, host = read_chain(a.script, root)
+        out = Writer(chain, host, a.namespace, a.forward).write([rel(c.path) for c in chain], rel(host.path))
     except Error as e:
         sys.exit(f"gdsub: {e}")
     if a.check:

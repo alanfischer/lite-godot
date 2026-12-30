@@ -28,12 +28,18 @@ struct vec {
 
 	// Thousandths of a metre, rounded down.
 	int32_t length() const { return space::thousandths(space::length(x, y, z)); }
+	// A metre long, this way (Godot's length of 1, in a host whose floats are thousandths); none from none.
+	vec normalized() const {
+		const int64_t l = space::length(x, y, z);
+		return l ? vec { part_of(x, l), part_of(y, l), part_of(z, l) } : vec {};
+	}
 	int32_t distance_to(const vec & b) const { return (*this - b).length(); }
 
 private:
 	static constexpr int32_t nearest(int64_t a, int64_t b) { return static_cast<int32_t>((a < 0 ? a - b / 2 : a + b / 2) / b); }
 	static constexpr int32_t units(int32_t mm) { return nearest(int64_t(mm) * metre, 1000); }
 	static int32_t thousandths(int32_t v) { return nearest(int64_t(v) * 1000, metre); }
+	static int32_t part_of(int32_t v, int64_t l) { return static_cast<int32_t>(int64_t(v) * metre / l); }
 	static int32_t scaled(int32_t v, int32_t k) { return static_cast<int32_t>(int64_t(v) * k / 1000); }
 };
 
