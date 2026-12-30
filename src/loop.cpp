@@ -83,9 +83,21 @@ void settle() {
 	memcpy(flown_before, cam.pos, sizeof flown_before);
 }
 
-WARM_ARM void draw_hud(renderer::pixel * fb) {
-	char line[16], num[16];
-	hud::cat(hud::cat(line, hud::tenths(shown_fps10, num)), " FPS"); // the only line at the top
+#ifdef HUD_STRIP
+// What is said and the frame rate, on the strip: the last line on its last, the one before beside the rate. How many are left to go
+// over the view, if there are more: the first ones.
+COLD int fill_strip(caption::rows & said) {
+	char rate[16];
+	const int rows = app::caption(said, caption::max_rows);
+	strip_text(0, rows == strip_lines ? said[0] : "", hud::tenths(shown_fps10, rate));
+	strip_text(1, rows ? said[rows - 1] : "");
+	return rows > strip_lines ? rows - 1 : 0;
+}
+COLD // the text over the view is little then
+#else
+WARM_ARM
+#endif
+void draw_hud(renderer::pixel * fb) {
 #ifdef RENDER_DEPTH
 	// The text is marked nearest in the depth buffer, so the sprites drawn later stay behind it.
 	uint16_t * const over = renderer::zbuf;
@@ -93,16 +105,28 @@ WARM_ARM void draw_hud(renderer::pixel * fb) {
 	uint16_t * const over = nullptr;
 #endif
 	int top = 2; // the next line's row
-	hud::text(fb, 2, top, line, hud::white, over);
-	top += 12;
+	caption::rows said;
+	int rows = 0;
+	bool strip = false;
+#ifdef HUD_STRIP
+	strip = has_strip();
+	if (strip)
+		rows = fill_strip(said);
+#endif
+	if (!strip) {
+		char line[16], num[16];
+		hud::cat(hud::cat(line, hud::tenths(shown_fps10, num)), " FPS"); // the only line at the top
+		hud::text(fb, 2, top, line, hud::white, over);
+		top += 12;
+	}
 	// What is being said, at the bottom, above the key help while it shows, below the lines above.
 	int help_lines = 0;
 	while (help_lines < 4 && help(help_lines, flying_now))
 		help_lines++;
 	const int help_y = renderer::view_rows() - 12 * help_lines; // the key help, at the bottom
 	const int last = help_us ? help_y - 14 : renderer::view_rows() - 14;
-	caption::rows said;
-	const int rows = app::caption(said, (last - top) / 12 + 1);
+	if (!strip)
+		rows = app::caption(said, (last - top) / 12 + 1);
 	const int first_y = last - (rows - 1) * 12;
 	for (int i = 0; i < rows; i++)
 		hud::centred(fb, first_y + 12 * i, said[i], over);
@@ -257,7 +281,8 @@ void set_view(int v) {
 namespace {
 
 // The view has fewer rows (platform::view::fewer) while frames are slow, a step at a time: one down once two frames
-// running have taken too long, one up once eight have had time to spare. Not under a screen of the game's.
+// running have taken too long, one up once eight have had time to spare. Not under a screen of the game's, nor the key help,
+// which wants the rows.
 void fit_view() {
 	constexpr uint32_t slow_us = 90000, spare_us = 70000;
 	constexpr int slow_frames = 2, spare_frames = 8;
@@ -265,7 +290,7 @@ void fit_view() {
 	const int was = view_step;
 	view_slow = info.frame_us > slow_us ? view_slow + 1 : 0;
 	view_spare = info.frame_us < spare_us ? view_spare + 1 : 0;
-	if (app::screen())
+	if (app::screen() || help_us)
 		view_step = 0;
 	else if (view_slow >= slow_frames && view_step < 2 && v.fewer[view_step].rows)
 		view_step++;

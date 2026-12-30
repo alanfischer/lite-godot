@@ -1426,6 +1426,22 @@ inline int face_verts(const uint16_t * fv, int n, int gone) {
 #endif
 
 #ifdef __arm__
+// DMA 3, a little at a time: no interrupt is taken during one, and the strip's (HUD_STRIP) can't wait long.
+COLD void copy_words(const void * from, void * to, uint32_t words) {
+	volatile uint32_t * const dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
+	uint32_t at = reinterpret_cast<uint32_t>(from), end = reinterpret_cast<uint32_t>(to);
+#ifdef HUD_STRIP
+	constexpr uint32_t most = 64;
+	for (; words > most; words -= most, at += 4 * most, end += 4 * most) {
+		dma3[0] = at;
+		dma3[1] = end;
+		dma3[2] = 0x84000000u | most; // enable, 32 bit
+	}
+#endif
+	dma3[0] = at;
+	dma3[1] = end;
+	dma3[2] = 0x84000000u | words;
+}
 // Textures copied from the cartridge to where they read faster (texture_slots): the ones that lately cover most of the
 // screen, which on most maps are a few. First the slots, then those a frame draws that aren't in one, till there is no room.
 constexpr uint32_t texture_size = 64 * 64;
@@ -1469,10 +1485,7 @@ WARM void keep_textures() {
 			most = seen + i;
 	if (most && most->cells > least->cells + worth) {
 		least->t = most->t;
-		volatile uint32_t * const dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
-		dma3[0] = reinterpret_cast<uint32_t>(most->at);
-		dma3[1] = reinterpret_cast<uint32_t>(least->at);
-		dma3[2] = 0x84000000u | texture_size >> 2; // enable, 32 bit
+		copy_words(most->at, const_cast<uint8_t *>(least->at), texture_size >> 2);
 	}
 	for (int i = 0; i < num_slots; i++)
 		seen[i].cells = 0;
@@ -2864,10 +2877,7 @@ COLD void drawing_code(bool in) {
 	}
 	if (to >= end)
 		return;
-	volatile uint32_t * dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
-	dma3[0] = reinterpret_cast<uint32_t>(from);
-	dma3[1] = reinterpret_cast<uint32_t>(to);
-	dma3[2] = 0x84000000u | static_cast<uint32_t>(end - to) >> 2; // enable, 32 bit
+	copy_words(from, to, static_cast<uint32_t>(end - to) >> 2);
 }
 #else
 inline void drawing_code(bool) {}

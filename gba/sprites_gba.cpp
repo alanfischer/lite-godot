@@ -369,7 +369,7 @@ void draw_on_screen(uint16_t * fb, const sprites::item & it) {
 	const uint8_t * f = sprites::frame_of(it.sheet, it.column, it.dir);
 	if (!f || !sprites::info_of(it.sheet, info))
 		return;
-	const int rows = renderer::view_rows(), across = row_px == 2 ? 80 : rows * row_px / 2;
+	const int rows = renderer::view_rows(), across = row_px == 2 ? gba::half_rows : rows * row_px / 2;
 	const sprites::placed at { int64_t(renderer::width - across) << 16, 0, int64_t(across) << 16, int64_t(rows) << 16,
 		renderer::near_plane };
 	uint8_t scratch[16];

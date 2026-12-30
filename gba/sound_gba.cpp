@@ -72,6 +72,19 @@ void start(stream & s, const resources::sound * snd) {
 // IRQ stack: it calls nothing.
 __attribute__((target("arm"), noinline)) void on_irq() {
 	const uint16_t flags = REG_IF;
+#ifdef HUD_STRIP
+	if (flags & 4) { // the strip's line, which has to be quick: the page first, black on this line either way
+		if (gba::screens.strip) {
+			REG_DISPCNT = 4 | 0x400;
+			REG_BG2Y = gba::strip_row << 8;
+			REG_BG2PD = 0x100;
+		}
+		REG_IF = 4;
+		BIOS_IRQ_FLAGS |= 4;
+		if (!(flags & 1))
+			return;
+	}
+#endif
 	const int queued = gba::screens.queued;
 	if (queued >= 0) {
 		REG_DISPCNT = gba::screens.dispcnt;
@@ -80,6 +93,13 @@ __attribute__((target("arm"), noinline)) void on_irq() {
 		gba::screens.shown = static_cast<int8_t>(queued);
 		gba::screens.queued = -1;
 	}
+#ifdef HUD_STRIP
+	else if (gba::screens.strip) { // the one there is, again
+		REG_DISPCNT = gba::screens.dispcnt;
+		REG_BG2Y = gba::screens.bg2y;
+		REG_BG2PD = gba::screens.bg2pd;
+	}
+#endif
 	bool changed = false;
 	stream * const all[2] = { &music, &voice };
 	for (stream * s : all)
@@ -122,6 +142,10 @@ void init() {
 	BIOS_IRQ_HANDLER = reinterpret_cast<uint32_t>(&on_irq);
 	REG_DISPSTAT = static_cast<uint16_t>(REG_DISPSTAT | 1 << 3); // the vertical blank's interrupt
 	REG_IE = 1;
+#ifdef HUD_STRIP
+	REG_DISPSTAT = static_cast<uint16_t>((REG_DISPSTAT & 0xFF) | 1 << 5 | gba::strip_line << 8); // and the strip's line's
+	REG_IE = 1 | 4;
+#endif
 	REG_IME = 1;
 }
 

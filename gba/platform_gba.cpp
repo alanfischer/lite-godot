@@ -17,9 +17,11 @@
 //   Select + Start    the game's menu, if it has one
 //   In the credits, A or B goes on; on the black after them, any button starts the game again.
 #include <stdint.h>
+#include <string.h>
 
 #include "game_gba.h"
 #include "gba.h"
+#include "hud.h"
 #include "platform.h"
 #include "render.h"
 #include "resources.h"
@@ -50,13 +52,18 @@ enum key_bits {
 // Mode 4. The renderer draws into a buffer not on the screen; queue() has the vertical blank's
 // interrupt show it (gba::screens) and goes on to the next at once, with no wait for the blank,
 // where there is a buffer free. In the half-rows view there are three, so there always is: a page's top and bottom
-// 80 rows, the bottom shown by BG2's reference row, and the other's top. The other's bottom has textures. The other views, and the pictures, fill a page,
+// 80 rows (or with HUD_STRIP 65, and the strip under both of page 0's), the bottom shown by BG2's reference row, and the other's top. The other's bottom has textures. The other views, and the pictures, fill a page,
 // so there are two, and the one queued has to be shown before the other can be drawn over: hidden() waits
 // for that, not queue(), so that the world's ticks, which come first, have the time.
 int buffers = 2; // 2 or 3
 int drawing = 1; // the buffer drawn into, or -1 till hidden() finds the next
 uint16_t * page(int p) { return reinterpret_cast<uint16_t *>(0x06000000 + p * 0xA000); }
-uint16_t * buffer(int b) { return buffers == 3 ? page(b >> 1) + (b & 1) * 80 * renderer::width : page(b); }
+#ifdef HUD_STRIP
+constexpr int second_half = gba::half_rows + 1; // a buffer's rows and a black one, and page 0 has room for the strip
+#else
+constexpr int second_half = 80;
+#endif
+uint16_t * buffer(int b) { return buffers == 3 ? page(b >> 1) + (b & 1) * second_half * renderer::width : page(b); }
 // The buffer to draw: one neither on the screen nor queued, once there is one.
 uint16_t * hidden() {
 	while (drawing < 0) {
@@ -70,11 +77,11 @@ uint16_t * hidden() {
 	return buffer(drawing);
 }
 uint16_t dispcnt_of(int b) { return static_cast<uint16_t>(4 | 0x400 | ((buffers == 3 ? b >> 1 : b) ? 0x10 : 0)); } // mode 4, BG2
-int32_t bg2y_of(int b) { return buffers == 3 && (b & 1) ? 80 << 8 : 0; }
-// How far down the frame a line of the screen is, Q8: its rows, 80 or fewer, over all 160.
+int32_t bg2y_of(int b) { return buffers == 3 && (b & 1) ? second_half << 8 : 0; }
+// How far down the frame a line of the screen is, Q8: its rows, half the lines or fewer, over all of them.
 uint16_t row_step() {
 	const int rows = renderer::view_rows();
-	return static_cast<uint16_t>(buffers == 3 ? (rows * 256 + 80) / 160 : 0x100);
+	return static_cast<uint16_t>(buffers == 3 ? (rows * 256 + gba::half_rows) / (2 * gba::half_rows) : 0x100);
 }
 uint16_t display() { return dispcnt_of(gba::screens.shown); }
 void wait_vblank() {
@@ -87,6 +94,10 @@ void wait_vblank() {
 void queue() {
 	if (drawing < 0)
 		return; // nothing drawn since the last
+#ifdef HUD_STRIP
+	if (gba::screens.strip) // the view's last line runs on into the strip's first
+		memset(buffer(drawing) + renderer::view_rows() * renderer::width, 0, 2 * renderer::width);
+#endif
 	REG_IME = 0;
 	gba::screens.dispcnt = dispcnt_of(drawing);
 	gba::screens.bg2y = bg2y_of(drawing);
@@ -110,6 +121,9 @@ void use_buffers(int n) {
 	renderer::texture_slots(reinterpret_cast<uint8_t *>(page(1) + 80 * renderer::width), n == 3 ? 4 : 0);
 	REG_IME = 0;
 	gba::screens.shown = 0;
+	gba::screens.strip = false; // show_view's to say
+	gba::screens.dispcnt = dispcnt_of(0);
+	gba::screens.bg2y = bg2y_of(0);
 	REG_DISPCNT = dispcnt_of(0);
 	REG_BG2Y = bg2y_of(0);
 	REG_IME = 1;
@@ -119,8 +133,12 @@ void use_buffers(int n) {
 // The views, the default first: half the rows, shown twice each, is the one that keeps Wanderyn's
 // island at 15 fps or more almost everywhere.
 constexpr platform::view views[] = {
+#ifdef HUD_STRIP
+	{ 64, 60, 120, "HALF", { { 51, 48 }, { 43, 40 } } }, // 120 x 64, each row shown twice or in slow frames more, and the strip
+#else
 	{ 80, 60, 120, "HALF", { { 64, 48 }, { 53, 40 } } }, // 120 x 80, each row shown twice; in slow frames fewer, more than twice
-	{ 128, 120, 120, "BAR" }, // 120 x 128, a 32-row bar below
+#endif
+	{ 128, 120, 120, "BAR" }, // 120 x 128, a 32-row bar below: black, or the strip
 	{ 160, 120, 120, "FULL" }, // the whole screen
 };
 constexpr int num_views = sizeof views / sizeof views[0];
@@ -128,6 +146,14 @@ constexpr int num_views = sizeof views / sizeof views[0];
 // Textures copied out of the cartridge, if they fit: EWRAM's 16-bit
 // bus with no wait states, against the cartridge's waits.
 uint8_t tex_ram[TEX_RAM + 4] EWRAM_BSS;
+
+#ifdef HUD_STRIP
+// The letters the strip has, drawn again only where they change: it is on the screen as they are.
+char strip_has[platform::strip_lines][platform::strip_columns] EWRAM_BSS;
+uint16_t * strip_at(int line, int column) {
+	return page(0) + (gba::strip_row + 3 + 13 * line) * renderer::width + 4 * column;
+}
+#endif
 
 } // namespace
 
@@ -153,18 +179,54 @@ int num_views() { return ::num_views; }
 const view & view_of(int v) { return views[v]; }
 
 void show_view(int v) {
-	use_buffers(views[v].rows == 80 ? 3 : 2);
+	const bool half = views[v].rows == gba::half_rows;
+	use_buffers(half ? 3 : 2);
 	REG_BG2PA = 0x100;
-	REG_BG2PD = views[v].rows == 80 ? 0x80 : 0x100; // show each row twice
-	gba_sprites::set_row_px(views[v].rows == 80 ? 2 : 1);
+	const uint16_t step = half ? 0x80 : 0x100; // show each row twice
+	REG_BG2PD = step;
+	gba::screens.bg2pd = step;
+	gba_sprites::set_row_px(half ? 2 : 1);
 	// Whatever the view leaves below it is the status bar: black on both pages.
-	const int from = views[v].rows == 80 ? renderer::max_rows : views[v].rows;
+	const int from = half ? renderer::max_rows : views[v].rows;
 	for (int p = 0; p < 2; p++) {
 		uint16_t * fb = page(p);
 		for (int i = from * renderer::width; i < renderer::max_rows * renderer::width; i++)
 			fb[i] = 0;
 	}
+#ifdef HUD_STRIP
+	if (v < ::num_views - 1) { // but the last, the whole screen
+		memset(strip_has, ' ', sizeof strip_has);
+		memset(page(0) + gba::strip_row * renderer::width, 0, static_cast<size_t>(renderer::max_rows - gba::strip_row) * 2 * renderer::width);
+		for (int b = 0; b < buffers; b++) // what is on the screen till the first frame is
+			memset(buffer(b) + views[v].rows * renderer::width, 0, 2 * renderer::width);
+		gba::screens.strip = true;
+	}
+#endif
 }
+
+#ifdef HUD_STRIP
+bool has_strip() { return gba::screens.strip; }
+void strip_text(int line, const char * s, const char * corner) {
+	char row[strip_columns];
+	memset(row, ' ', sizeof row);
+	const int n = static_cast<int>(strlen(s)), m = static_cast<int>(strlen(corner));
+	const int from = n < strip_columns ? (strip_columns - n) / 2 : 0;
+	memcpy(row + from, s, static_cast<size_t>(n < strip_columns ? n : strip_columns));
+	if (!n || m < from)
+		memcpy(row, corner, static_cast<size_t>(m));
+	for (int c = 0; c < strip_columns; c++) {
+		if (row[c] == strip_has[line][c])
+			continue;
+		strip_has[line][c] = row[c];
+		uint16_t * const at = strip_at(line, c);
+		for (int y = 0; y < 11; y++)
+			for (int x = 0; x < 4; x++)
+				at[y * renderer::width + x] = 0;
+		const char letter[2] = { row[c], 0 };
+		hud::text(at, 0, 0, letter);
+	}
+}
+#endif
 
 void sprites_ahead(const sprites::item * items, int n) { gba_sprites::ahead(items, n); }
 void frame_drawn() { gba_sprites::draw(hidden()); }
