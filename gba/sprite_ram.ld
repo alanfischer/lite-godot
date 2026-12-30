@@ -1,0 +1,16 @@
+/* What runs from the hardware sprites' video memory (gba.ld), 16 KB of it: the engine's code of each frame, with
+   the brushes that move, and the libraries' small routines. A game with its own list has a sprite_ram.ld in its src. */
+*(.warm .warm.*)
+*libgcc.a:_muldi3.o(.text .text.*)
+*libgcc.a:_udivsi3.o(.text .text.*)
+*libgcc.a:_divsi3.o(.text .text.*)
+*libgcc.a:_udivmoddi4.o(.text .text.*)
+*libgcc.a:_clzsi2.o(.text .text.*)
+*libgcc.a:_clzdi2.o(.text .text.*)
+*libc.a:*memcpy-stub.o(.text .text.*)
+*libc.a:*memset.o(.text .text.*)
+*libc.a:*strcmp.o(.text .text.*)
+*sprites.o(.text._ZN7sprites7info_of* .text._ZN7sprites9column_of* .text._ZN7sprites8frame_of* .text._ZN7sprites7in_view*)
+*sprites_gba.o(.text.*3lit* .text.*5aheadE*)
+*hud.o(.text._ZN3hud3cat* .text._ZN3hud4utoa* .text._ZN3hud4text* .text.*12draw_strokes*)
+*loop.o(.text._ZN4loop5frameEv)

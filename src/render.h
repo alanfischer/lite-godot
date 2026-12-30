@@ -87,6 +87,11 @@ void set_view(int rows, int focal, int columns = 120);
 #else
 void set_view(int rows, int focal);
 #endif
+#ifdef __arm__
+// Room for n textures (4 KB each, 4 at most) at at, which reads faster than the cartridge and which nothing else writes
+// to till the next call: the renderer keeps the ones it draws most there.
+void texture_slots(uint8_t * at, int n);
+#endif
 int view_rows();
 // How long the world has run, in its ticks, for a panorama that drifts (map::sky): the next aim's.
 void set_sky_time(uint32_t ticks);

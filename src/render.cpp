@@ -584,10 +584,16 @@ NOINLINE int32_t persp_gradients(active_face & F) {
 }
 #endif
 
+#ifdef __arm__
+WARM const uint8_t * texture_at(int t);
+#else
+inline const uint8_t * texture_at(int t) { return texdata + textures[t].offset; }
+#endif
+
 // The face's texture, and its colormap row.
 inline void setup_texture(active_face & F) {
 	const map::face & f = *F.f;
-	F.tex = texdata + textures[f.tex].offset;
+	F.tex = texture_at(f.tex);
 #ifdef RENDER_LIGHT
 	setup_light(F);
 	F.cmap = cmap_for(F.level, F.lm ? 0 : f.light);
@@ -917,7 +923,8 @@ constexpr int affine_err = 2;
 constexpr int flat_size = 8;
 uint8_t flat_texel[max_textures] EWRAM_BSS; // by texture: a palette index
 
-COLD void find_flat_texels(int count) {
+// These two only as a map loads, but for seconds if from the cartridge.
+WARM_BRUSH void find_flat_texels(int count) {
 	for (int t = 0; t < count; t++) {
 		const uint8_t * p = texdata + textures[t].offset;
 		uint32_t sum[3] = {};
@@ -944,7 +951,7 @@ COLD void find_flat_texels(int count) {
 	}
 }
 
-COLD void find_gone_depths() {
+WARM_BRUSH void find_gone_depths() {
 	for (int i = 0; i < num_faces; i++) {
 		const uint16_t * fv = faceverts + faces[i].firstvert;
 		int32_t most = 0, next = 0, sum = 0;
@@ -969,7 +976,7 @@ COLD void find_gone_depths() {
 	}
 }
 
-COLD void setup_flat(active_face & F) {
+WARM_BRUSH void setup_flat(active_face & F) {
 	const map::face & f = *F.f;
 	F.mode = mode_affine;
 	F.au = F.bu = F.cu = F.av = F.bv = F.cv = 0;
@@ -1086,7 +1093,7 @@ NOINLINE void draw_sky(int y, int s, int e) {
 }
 
 // Work out how the face's texture lies on screen: once something of it is to be drawn.
-inline void make_ready(active_face & F) {
+NOINLINE void make_ready(active_face & F) {
 #ifndef RENDER_DEPTH
 	if (F.flat)
 		setup_flat(F);
@@ -1409,6 +1416,63 @@ inline int face_verts(const uint16_t * fv, int n, int gone) {
 }
 #endif
 
+#ifdef __arm__
+// Textures copied from the cartridge to where they read faster (texture_slots): the ones that lately cover most of the
+// screen, which on most maps are a few. First the slots, then those a frame draws that aren't in one, till there is no room.
+constexpr uint32_t texture_size = 64 * 64;
+struct seen_texture {
+	const uint8_t * at;
+	int32_t cells; // of the screen, about, in this frame
+	int t; // which, or -1
+};
+constexpr int max_slots = 4, max_seen = 12;
+seen_texture seen[max_seen] EWRAM_BSS;
+int num_slots EWRAM_BSS, num_seen EWRAM_BSS;
+
+// Where texture t is, for a face of the shape there is now.
+WARM const uint8_t * texture_at(int t) {
+	const int32_t cells = ((shape.xmax - shape.xmin) >> 16) * (shape.ye - shape.first);
+	seen_texture * s = seen, * const end = seen + num_seen;
+	for (; s != end; s++)
+		if (s->t == t) {
+			s->cells += cells;
+			return s->at;
+		}
+	const uint8_t * const at = texdata + textures[t].offset;
+	if (num_seen < max_seen) {
+		num_seen++;
+		*s = { at, cells, t };
+	}
+	return at;
+}
+
+// Between frames: the texture that missed most into the slot that did least, if it is worth the copy.
+WARM void keep_textures() {
+	constexpr int32_t worth = 800;
+	if (!num_slots)
+		return;
+	seen_texture * least = seen, * most = nullptr;
+	for (int i = 1; i < num_slots; i++)
+		if (seen[i].cells < least->cells)
+			least = seen + i;
+	for (int i = num_slots; i < num_seen; i++)
+		if (!most || seen[i].cells > most->cells)
+			most = seen + i;
+	if (most && most->cells > least->cells + worth) {
+		least->t = most->t;
+		volatile uint32_t * const dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
+		dma3[0] = reinterpret_cast<uint32_t>(most->at);
+		dma3[1] = reinterpret_cast<uint32_t>(least->at);
+		dma3[2] = 0x84000000u | texture_size >> 2; // enable, 32 bit
+	}
+	for (int i = 0; i < num_slots; i++)
+		seen[i].cells = 0;
+	num_seen = num_slots;
+}
+#else
+inline void keep_textures() {}
+#endif
+
 // What a frame changes, but for where the camera is: after its number, and aim().
 COLD void set_face_consts() {
 #ifdef __arm__
@@ -1529,7 +1593,7 @@ const uint8_t * blends EWRAM_BSS;
 
 // For face F, its edges in edges. While the walk is on, keeps rows [y, ye) of it and is false: not to be
 // drawn yet. After, true.
-COLD bool through_rows(active_face & F, int y, int ye) {
+WARM_BRUSH bool through_rows(active_face & F, int y, int ye) {
 	if (!keeping) {
 		F.mode = static_cast<uint8_t>((F.mode & ~mode_fog) | mode_through); // the fog of its far end
 #ifndef RENDER_DEPTH
@@ -1742,7 +1806,7 @@ NOINLINE void draw_face(int fi, const uint16_t * fv = nullptr, int n = 0) { // n
 // --- the tree -------------------------------------------------------------------------------
 
 // The side of plane p that pos (Q16) is on: 0 in front.
-COLD int side_exactly(const map::plane & p, const int32_t pos[3]) {
+WARM_ARM int side_exactly(const map::plane & p, const int32_t pos[3]) {
 	const int64_t d = ((static_cast<int64_t>(p.n[0]) * pos[0] + static_cast<int64_t>(p.n[1]) * pos[1] +
 	                    static_cast<int64_t>(p.n[2]) * pos[2]) >>
 	                   30) -
@@ -1767,7 +1831,7 @@ NOINLINE int leaf_at(const int32_t pos[3]) {
 	return ~n;
 }
 
-COLD void mark_leaf(int l) {
+WARM void mark_leaf(int l) {
 	leaf_frame[l] = vis_frame;
 	int p = static_cast<uint16_t>(leaves[l].parent);
 	while (p != 0xFFFF && p < num_nodes && node_frame[p] != vis_frame) {
@@ -1777,7 +1841,7 @@ COLD void mark_leaf(int l) {
 }
 
 // Marks what the camera's leaf can see, if it isn't marked already.
-COLD void mark_visible(int camleaf) {
+WARM void mark_visible(int camleaf) {
 	if (camleaf == vis_leaf)
 		return;
 	vis_leaf = camleaf;
@@ -1837,7 +1901,7 @@ constexpr int32_t box_slack = 1 << 15;
 // A leaf with this many faces or fewer is not tested against the view: testing it costs more.
 constexpr int few_marks = 3;
 
-COLD void set_box_planes(const int32_t (&frustum)[5][3]) {
+WARM_ARM void set_box_planes(const int32_t (&frustum)[5][3]) {
 	for (int k = 0; k < 5; k++) {
 		box_plane & b = box_planes[k];
 		int s = 0;
@@ -1861,7 +1925,7 @@ COLD void set_box_planes(const int32_t (&frustum)[5][3]) {
 // far plane). Returns -1 if it is wholly outside one of them, else mask without the planes it is
 // wholly inside: those need no test for anything inside the box.
 #ifdef __arm__ // for the brush entities: walk_arm.s has its own
-COLD
+WARM_BRUSH
 #endif
 int box_culled(const box_plane * b, const int16_t * box_at, int mask) {
 	// Out of the cartridge once: each plane reads every side.
@@ -1982,7 +2046,7 @@ COLD void clear_links() {
 }
 
 // A link of who's to leaf l, or null: there is one, or no room.
-COLD link * add_link(int l, uint8_t who) {
+WARM link * add_link(int l, uint8_t who) {
 	uint16_t & head = link_at[l % link_buckets];
 	for (int k = head; k != no_link; k = links[k].next)
 		if (links[k].leaf == l && links[k].who == who)
@@ -1998,7 +2062,7 @@ COLD link * add_link(int l, uint8_t who) {
 }
 
 // who's link to leaf l, or if l is below 0, to every leaf it has one to.
-COLD void drop_links(int l, uint8_t who) {
+WARM void drop_links(int l, uint8_t who) {
 	for (int b = l < 0 ? 0 : l % link_buckets, end = l < 0 ? link_buckets : b + 1; b < end; b++)
 		for (uint16_t * at = &link_at[b]; *at != no_link;) {
 			const uint16_t k = *at;
@@ -2019,7 +2083,7 @@ COLD void drop_links(int l, uint8_t who) {
 }
 
 // Which side of plane p entity b's box is on, 0 in front, or 2: both.
-COLD int sides_of(const map::plane & p, const brushes::one & b) {
+WARM_BRUSH_ARM int sides_of(const map::plane & p, const brushes::one & b) {
 	for (int i = 0; i < 3; i++) // half of them are along an axis: the same without a multiply
 		if (p.n[i] == 1 << 30) {
 			constexpr int64_t eighth = 1 << 13;
@@ -2082,7 +2146,7 @@ COLD int find_cuts(int who, int l) {
 constexpr int max_face_verts = max_poly - 6; // the converter's MAX_FACE_VERTS
 int32_t cut_poly[2][max_face_verts + max_cuts][3] EWRAM_BSS;
 int cut_in EWRAM_BSS;
-COLD int cut_face(int fi, int mask) {
+WARM_BRUSH_ARM int cut_face(int fi, int mask) {
 	const map::face & f = faces[fi];
 	int n = f.numverts;
 	bool any = false;
@@ -2142,7 +2206,7 @@ COLD int cut_face(int fi, int mask) {
 // n vertices at at, a piece of face fi: drawn as vertices 0 on, which are no other's this frame before or after.
 constexpr uint16_t in_order[max_face_verts] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
 static_assert(max_face_verts == 11);
-COLD void draw_piece(int fi, const int32_t (*at)[3], int n) {
+WARM_BRUSH void draw_piece(int fi, const int32_t (*at)[3], int n) {
 	const int32_t * const all = verts;
 	use_verts(at[0]);
 	for (int k = 0; k < n; k++)
@@ -2252,7 +2316,7 @@ COLD void keep_pieces(int who) {
 // Those that have moved, or are new, linked where they are now, if they could be seen there: till then their old links
 // do no harm, as hidden() tests the box where it is now. All are cut as the map loads, so that left_out tells whether
 // there is room for them.
-COLD void link_moved() {
+WARM_BRUSH void link_moved() {
 	for (int i = 0; i < brushes::now.count; i++) {
 		brushes::one & b = brushes::now.list[i];
 		brush_state & s = brush_of[i];
@@ -2292,7 +2356,7 @@ COLD void link_moved() {
 }
 
 // The camera from where it is to where it is from an entity moved to at, or (way -1) back.
-COLD void stand_off(const int32_t at[3], int way) {
+WARM_BRUSH void stand_off(const int32_t at[3], int way) {
 	if (!(at[0] | at[1] | at[2]))
 		return;
 	for (int i = 0; i < 3; i++)
@@ -2308,7 +2372,7 @@ struct model_step {
 	uint16_t far_from, far_end; // and those under far
 };
 model_step model_steps[model_depth] EWRAM_BSS;
-COLD void draw_brush(const link & k) {
+WARM_BRUSH void draw_brush(const link & k) {
 	const brushes::one & b = brushes::now.list[k.who];
 	const brush_state & s = brush_of[k.who];
 	const piece * const mine = pieces + s.piece;
@@ -2369,7 +2433,7 @@ COLD void draw_brush(const link & k) {
 	stand_off(b.at, -1);
 }
 
-COLD bool drawn_before(const brushes::one & a, const brushes::one & b) {
+WARM_BRUSH bool drawn_before(const brushes::one & a, const brushes::one & b) {
 	const int32_t eye[3] = { cam[0] >> 16, cam[1] >> 16, cam[2] >> 16 };
 	int32_t box[4][3];
 	for (int i = 0; i < 3; i++) {
@@ -2383,7 +2447,7 @@ COLD bool drawn_before(const brushes::one & a, const brushes::one & b) {
 
 // The entities found to be out of view or behind what is drawn, a bit each: in every other leaf they are in too, this frame.
 uint8_t brush_hidden[(brushes::max + 7) / 8] EWRAM_BSS;
-COLD bool hidden(int who) {
+WARM bool hidden(int who) {
 	constexpr int worth_a_test = 5; // faces, for box_occluded
 	uint8_t & bits = brush_hidden[who >> 3];
 	const uint8_t bit = static_cast<uint8_t>(1 << (who & 7));
@@ -2394,7 +2458,7 @@ COLD bool hidden(int who) {
 }
 
 // The walk is at leaf l, which something is linked to: the entities in it, nearest first, and the sprites.
-COLD void leaf_here(int l) {
+WARM void leaf_here(int l) {
 	constexpr int most = 16;
 	link * here[most];
 	int n = 0;
@@ -2442,7 +2506,7 @@ COLD void leaf_here(int l) {
 }
 
 // Whether node n, which is due a test, is hidden: if not, it is due none for a while.
-COLD bool node_hidden(int n) {
+WARM bool node_hidden(int n) {
 	if (box_occluded(nodes[n].mins, nodes[n].maxs)) {
 		TALLY(nodes_occluded);
 		return true;
@@ -2453,7 +2517,7 @@ COLD bool node_hidden(int n) {
 
 #ifdef __arm__
 // The walk from the root, in ARM (walk_arm.s): what the C below does, in the same order.
-COLD int node_side(int n) { return side_exactly(planes[nodes[n].plane], cam); }
+WARM_ARM int node_side(int n) { return side_exactly(planes[nodes[n].plane], cam); }
 extern "C" void walk_arm(walk_consts_t * consts, int planes_left);
 COLD void walk_all(int planes_left) {
 	walk_consts_t & w = walk_consts;
@@ -2624,6 +2688,14 @@ template <class T> const T * section(const uint8_t * blob, int s) {
 
 } // namespace
 
+#ifdef __arm__
+COLD void texture_slots(uint8_t * at, int n) {
+	num_slots = num_seen = n < max_slots ? n : max_slots;
+	for (int i = 0; i < num_slots; i++)
+		seen[i] = { at + i * texture_size, 0, -1 };
+}
+#endif
+
 COLD bool init(const uint8_t * blob, uint8_t * tex_ram, uint32_t tex_ram_size) {
 	hdr = reinterpret_cast<const map::header *>(blob);
 	if (hdr->magic != map::blob_magic || hdr->version != map::blob_version)
@@ -2662,6 +2734,11 @@ COLD bool init(const uint8_t * blob, uint8_t * tex_ram, uint32_t tex_ram_size) {
 		memcpy(tex_ram, texdata, hdr->sec[map::sec_texdata].count);
 		texdata = tex_ram;
 	}
+#ifdef __arm__
+	for (int i = 0; i < num_slots; i++)
+		seen[i].t = -1; // the last map's
+	num_seen = num_slots;
+#endif
 #ifndef RENDER_DEPTH
 	find_flat_texels(static_cast<int>(hdr->sec[map::sec_textures].count));
 	find_gone_depths();
@@ -2735,7 +2812,7 @@ COLD void set_sky_time(uint32_t ticks) { sky_time = ticks; }
 COLD const uint8_t * sky_row(int y) { return panorama ? panorama_row(y) : flat_sky; }
 COLD const uint8_t * sky_columns() { return sky_col; }
 COLD int point_leaf(const int32_t pos[3]) { return leaf_at(pos); }
-COLD void watch_leaf(int l, bool on) {
+WARM void watch_leaf(int l, bool on) {
 	if (l <= 0 || l >= max_leaves)
 		return;
 	if (on)
@@ -2786,9 +2863,9 @@ COLD void drawing_code(bool in) {
 #else
 inline void drawing_code(bool) {}
 #endif
-COLD void through_later(bool on) { kept_wait = on; }
-COLD int through_count() { return num_kept; }
-COLD void draw_through(int left) {
+WARM void through_later(bool on) { kept_wait = on; }
+WARM int through_count() { return num_kept; }
+WARM_BRUSH void draw_through(int left) {
 	while (num_kept > left) {
 		const kept_face & k = kept[--num_kept];
 		const uint8_t * p = kept_runs + k.at;
@@ -2846,7 +2923,7 @@ void set_lighting(bool on) { light_on = on; }
 bool has_lightmaps() { return lightmaps != nullptr; }
 #endif
 
-COLD void to_view(const int32_t p[3], int32_t v[3]) {
+WARM_ARM void to_view(const int32_t p[3], int32_t v[3]) {
 	int32_t q[3] = { p[0] >> 12, p[1] >> 12, p[2] >> 12 }; // as transform(): Q4 against Q14
 	v[0] = ((q[0] * cR[0] + q[1] * cR[1] + q[2] * cR[2]) >> 2) - cam_view[0];
 	v[1] = ((q[0] * cD[0] + q[1] * cD[1] + q[2] * cD[2]) >> 2) - cam_view[1];
@@ -2856,7 +2933,7 @@ COLD int centre_row() { return cy; }
 COLD int focal_rows() { return fy; }
 COLD int fog_of(int32_t z) { return z >= fog_start_z && fog_levels ? fog_level_z(z) * 256 / fog_levels : 0; }
 COLD uint16_t fog_colour() { return pal[fog_index]; }
-COLD int32_t far_plane() { return far_z; }
+WARM int32_t far_plane() { return far_z; }
 
 COLD camera get_camera(int i) {
 	const map::camera & c = cams[i];
@@ -2944,7 +3021,7 @@ NOINLINE void open_lines() {
 	lines_left = vh;
 }
 
-COLD void render(pixel * target) {
+WARM void render(pixel * target) {
 	fb = target;
 	stats = frame_stats {};
 	if (++frame == 0) { // stamps wrapped: forget every old one
@@ -2966,6 +3043,7 @@ COLD void render(pixel * target) {
 	near_face.f = nullptr;
 	far_w = 255;
 #endif
+	keep_textures();
 	link_moved();
 	memset(brush_hidden, 0, sizeof brush_hidden);
 	num_kept = kept_used = 0;
@@ -3015,7 +3093,7 @@ struct span_globals_t {
 	const int32_t * recip; // recip_tab less 256 entries: 1/x by its top 10 bits
 	const int32_t * inv_len; // and 16 entries
 	int * lines_left;
-	void (*slow)(renderer::active_face &, int, int, int);
+	decltype(&renderer::draw_span_c) slow;
 };
 
 extern "C" span_globals_t span_globals;
