@@ -65,6 +65,48 @@ CHAINS = [
     ("@abstract func say(who: int, line: int) -> void\n", "func g() -> void:\n\tpass\n", "base.gd:2:", "the host has a say() already"),
 ]
 
+FORWARD = {
+    "own.gd": """@abstract
+extends RefCounted
+var left := 1.5
+func think(dt: float) -> void:
+	left -= dt
+	if left <= 0.0:
+		ring(2)
+@abstract func ring(times: int) -> void
+@abstract func unasked() -> void
+""",
+    "game/host.gd": """extends "../own.gd"
+enum Way { UP, DOWN = 4 }
+enum Other { LEFT }
+var way: Way = Way.UP
+var open: bool = true
+var much: float = randf()
+var label := "none"
+func near(metres := 2.0) -> bool:
+	call_deferred.bind(func(): shut(); shut()).call()
+	return label.is_empty()
+func shut(way := Way.UP, _by: Host.Kind = null) -> void:
+	pass
+""",
+    "on_host.gd": """extends "game/host.gd"
+func work() -> void:
+	if open and not near(1.0):
+		way = Way.DOWN
+""",
+    "unsaid.gd": """extends "game/host.gd"
+func work() -> void:
+	much = 1.0
+""",
+}
+# (the script, [(what the C++ has, or hasn't)])
+FORWARDED = [
+    ("own.gd", [("void ring(int32_t times) { body->ring(times); }", True), ("unasked", False),
+                ("using rules = Own<host<Body>>;", True)]),
+    ("on_host.gd", [("Way way = Way::UP;", True), ("bool open = true;", True), ("DOWN = 4", True), ("Other", False), ("much", False),
+                    ("bool near(real metres) { return body->near(metres); }", True), ("shut", False), ("ring", False)]),
+]
+
 
 def main():
     failed = 0
@@ -91,10 +133,10 @@ def main():
                 failed += 1
                 print(f"FAIL: {body!r} on {base!r}\n  wanted {where} ... {want}\n  got: {r.stderr.strip() or 'no error'}")
         with open(os.path.join(d, "plain.gd"), "w") as f:
-            f.write("extends RefCounted\nfunc run() -> void:\n\tpass\n")
+            f.write("func run() -> void:\n\tpass\n")
         r = subprocess.run([sys.executable, GDSUB, os.path.join(d, "plain.gd"), os.path.join(d, "out.h"),
                             "--namespace", "t"], capture_output=True, text=True)
-        if r.returncode == 0 or "extend the host by its path" not in r.stderr:
+        if r.returncode == 0 or "or a host script by its path" not in r.stderr:
             failed += 1
             print(f"FAIL: a script with no host\n  got: {r.stderr.strip() or 'no error'}")
         with open(os.path.join(d, "plain.gd"), "w") as f:  # constants alone need none
@@ -104,6 +146,24 @@ def main():
         if r.returncode != 0 or "SPEED = Host::lit(1.5)" not in open(os.path.join(d, "out.h")).read():
             failed += 1
             print(f"FAIL: a script of constants alone\n  got: {r.stderr.strip() or 'no constant'}")
+        # --forward: a script that is its own host, and one whose host, in another folder, is on scripts of its own.
+        os.mkdir(os.path.join(d, "game"))
+        for name, text in FORWARD.items():
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        for name, want in FORWARDED:
+            r = subprocess.run([sys.executable, GDSUB, os.path.join(d, name), os.path.join(d, "out.h"),
+                                "--namespace", "t", "--forward"], capture_output=True, text=True)
+            out = open(os.path.join(d, "out.h")).read()
+            for line, there in want:
+                if r.returncode != 0 or (line in out) != there:
+                    failed += 1
+                    print(f"FAIL: --forward of {name}\n  {'no' if there else 'has'} {line!r}\n  got: {r.stderr.strip() or 'no error'}")
+        r = subprocess.run([sys.executable, GDSUB, os.path.join(d, "unsaid.gd"), os.path.join(d, "out.h"),
+                            "--namespace", "t", "--forward"], capture_output=True, text=True)
+        if r.returncode == 0 or "say what much starts as" not in r.stderr:
+            failed += 1
+            print(f"FAIL: --forward of a host's variable that starts as who knows what\n  got: {r.stderr.strip() or 'no error'}")
     if failed:
         sys.exit(f"gdsub errors: {failed} of {len(CASES) + len(CHAINS) + 1} wrong")
     print(f"gdsub errors: {len(CASES) + len(CHAINS) + 1} scripts outside the subset, each refused where it steps out")
