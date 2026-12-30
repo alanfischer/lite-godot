@@ -530,7 +530,7 @@ SMALL IWRAM_CODE void look(const int32_t cam[3], int yaw, int cy) {
 		reach_row[k] = static_cast<uint8_t>(top < 0 ? 0 : top);
 }
 
-COLD int reach(int32_t z) {
+WARM int reach(int32_t z) {
 	const int k = z >> (16 + stretch_bits);
 	return reach_row[k < stretches ? k : stretches];
 }

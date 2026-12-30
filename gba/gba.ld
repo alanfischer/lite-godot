@@ -11,6 +11,7 @@ MEMORY {
     rom   (rx)  : ORIGIN = 0x08000000, LENGTH = 32M
     iwram (rwx) : ORIGIN = 0x03000000, LENGTH = 0x6F00   /* the rest: 4 KB stack, BIOS area */
     ewram (rwx) : ORIGIN = 0x02000000, LENGTH = 256K
+    sprite_ram (rwx) : ORIGIN = 0x06014000, LENGTH = 16K /* the hardware's sprites', which we have none of */
 }
 
 SECTIONS {
@@ -32,9 +33,17 @@ SECTIONS {
             __iwram_physics_end = .;
         }
     } > iwram
+    /* Code that runs each frame and IWRAM has no room for, in video memory: a 16-bit bus, with no wait states. It
+       takes no single bytes written, so code alone. */
+    .sprite_ram : AT(__sprite_ram_lma) {
+        __sprite_ram_start = .;
+        INCLUDE sprite_ram.ld
+        . = ALIGN(4);
+        __sprite_ram_end = .;
+    } > sprite_ram
     .text : {
         KEEP(*(.crt0))
-        *(.rom_text .rom_text.*)
+        *(.rom_text .rom_text.* .warm .warm.*)
         *(EXCLUDE_FILE(*render.o *hull_walk.o) .text EXCLUDE_FILE(*render.o *hull_walk.o) .text.*)
         *(.glue_7 .glue_7t .v4_bx .vfp11_veneer)
         . = ALIGN(4);
@@ -76,6 +85,7 @@ SECTIONS {
         . = ALIGN(4);
         __ewram_end = .;
     } > ewram
+    __sprite_ram_lma = __ewram_lma + SIZEOF(.ewram);
     .ewram_bss (NOLOAD) : {
         __ewram_bss_start = .;
         *(.ewram_bss .ewram_bss.*)

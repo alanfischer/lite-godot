@@ -28,6 +28,10 @@ start:
     ldr     r1, =__iwram_physics_start        @ drawing_code puts away and back
     ldr     r2, =__iwram_physics_end
     bl      copy
+    ldr     r0, =__sprite_ram_lma              @ whole words, as video memory wants
+    ldr     r1, =__sprite_ram_start
+    ldr     r2, =__sprite_ram_end
+    bl      copy
     ldr     r0, =__ewram_lma
     ldr     r1, =__ewram_start
     ldr     r2, =__ewram_end
