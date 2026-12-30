@@ -71,6 +71,11 @@ uint16_t * hidden() {
 }
 uint16_t dispcnt_of(int b) { return static_cast<uint16_t>(4 | 0x400 | ((buffers == 3 ? b >> 1 : b) ? 0x10 : 0)); } // mode 4, BG2
 int32_t bg2y_of(int b) { return buffers == 3 && (b & 1) ? 80 << 8 : 0; }
+// How far down the frame a line of the screen is, Q8: its rows, 80 or fewer, over all 160.
+uint16_t row_step() {
+	const int rows = renderer::view_rows();
+	return static_cast<uint16_t>(buffers == 3 ? (rows * 256 + 80) / 160 : 0x100);
+}
 uint16_t display() { return dispcnt_of(gba::screens.shown); }
 void wait_vblank() {
 	while (REG_VCOUNT >= 160) {
@@ -85,6 +90,7 @@ void queue() {
 	REG_IME = 0;
 	gba::screens.dispcnt = dispcnt_of(drawing);
 	gba::screens.bg2y = bg2y_of(drawing);
+	gba::screens.bg2pd = row_step();
 	gba::screens.queued = static_cast<int8_t>(drawing);
 	REG_IME = 1;
 	drawing = -1;
@@ -113,7 +119,7 @@ void use_buffers(int n) {
 // The views, the default first: half the rows, shown twice each, is the one that keeps Wanderyn's
 // island at 15 fps or more almost everywhere.
 constexpr platform::view views[] = {
-	{ 80, 60, 120, "HALF" }, // 120 x 80, each row shown twice
+	{ 80, 60, 120, "HALF", { { 64, 48 }, { 53, 40 } } }, // 120 x 80, each row shown twice; in slow frames fewer, more than twice
 	{ 128, 120, 120, "BAR" }, // 120 x 128, a 32-row bar below
 	{ 160, 120, 120, "FULL" }, // the whole screen
 };

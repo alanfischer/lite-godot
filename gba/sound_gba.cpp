@@ -76,6 +76,7 @@ __attribute__((target("arm"), noinline)) void on_irq() {
 	if (queued >= 0) {
 		REG_DISPCNT = gba::screens.dispcnt;
 		REG_BG2Y = gba::screens.bg2y;
+		REG_BG2PD = gba::screens.bg2pd;
 		gba::screens.shown = static_cast<int8_t>(queued);
 		gba::screens.queued = -1;
 	}

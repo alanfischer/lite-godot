@@ -27,11 +27,12 @@ enum section_id {
 	sec_lights, // count: faces, each a light_map (with convert.py --lightmaps), else 0
 	sec_sky, // count 1 with a panorama (convert.py --panorama), else 0: the sky is one colour
 	sec_blends, // count: tables of 256 x 256 (face_blend), else 0
+	sec_triggers, // count: the nodes of the triggers' tree, then each trigger's entity
 	sec_count
 };
 
 constexpr uint32_t blob_magic = 0x31424157; // 'WAB1'
-constexpr uint32_t blob_version = 14;
+constexpr uint32_t blob_version = 15;
 constexpr int light_levels = 32;
 
 struct section {
@@ -266,6 +267,21 @@ inline const entity * entities(const uint8_t * blob, int & count) {
 	return reinterpret_cast<const entity *>(blob + h->sec[sec_entities].offset);
 }
 
+// The triggers (triggers.h), those of the map's entities called "trigger_" that have a piece of it, by where it has them: a
+// tree of two ways, a trigger at each end, depth first. A node's first child is the next node, and what is past all that is
+// below it, for a box that doesn't touch it, is node past. After the nodes, each trigger's entity, a uint16_t each.
+struct trigger_node {
+	int16_t mins[3], maxs[3]; // whole map units, as brush's
+	uint16_t past;
+	uint16_t trigger; // no_trigger: a node with two below it
+};
+constexpr uint16_t no_trigger = 0xFFFF;
+inline const trigger_node * triggers(const uint8_t * blob, int & count) {
+	const header * h = reinterpret_cast<const header *>(blob);
+	count = static_cast<int>(h->sec[sec_triggers].count);
+	return reinterpret_cast<const trigger_node *>(blob + h->sec[sec_triggers].offset);
+}
+
 static_assert(sizeof(plane) == 16, "");
 static_assert(sizeof(node) == 24, "");
 static_assert(sizeof(leaf) == 24, "");
@@ -275,5 +291,6 @@ static_assert(sizeof(camera) == 16, "");
 static_assert(sizeof(brush) == 28, "");
 static_assert(sizeof(entity) == 28, "");
 static_assert(sizeof(ground_hull) == 44, "");
+static_assert(sizeof(trigger_node) == 16, "");
 
 } // namespace map

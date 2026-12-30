@@ -186,7 +186,10 @@ uint8_t face_frame[max_faces] EWRAM_BSS;
 // The depth of its first vertex past which each face is not drawn, in 16 map units, 255 never: where,
 // even at its nearest, its longest side is under speck_halves half pixels, or its next longest (sides
 // along the axes) under hair_halves. Far off, a wooden tower is a hundred such faces, each most of a face's work for a pixel or none.
-constexpr int speck_halves = 8, hair_halves = 2, gone_bits = 4;
+#ifndef SPECK_HALVES
+#define SPECK_HALVES 8
+#endif
+constexpr int speck_halves = SPECK_HALVES, hair_halves = 2, gone_bits = 4;
 uint8_t face_gone[max_faces] EWRAM_BSS;
 #endif
 // Bit n: node n is worth an occlusion test. A test costs a few hundred cycles and nearly always
@@ -915,12 +918,18 @@ inline view_pos view_at(int k) {
 	return { v.x, v.y, v.z };
 }
 
-constexpr int affine_err = 2;
+#ifndef AFFINE_ERR
+#define AFFINE_ERR 2 // these three (FLAT_SIZE, SPECK_HALVES) a slow machine's build can have higher
+#endif
+constexpr int affine_err = AFFINE_ERR;
 
 #ifndef RENDER_DEPTH
 // A face this few pixels across, each way, is drawn in its texture's average colour: near enough at
 // that size, and most of what a small face costs is setting its texture up.
-constexpr int flat_size = 8;
+#ifndef FLAT_SIZE
+#define FLAT_SIZE 8
+#endif
+constexpr int flat_size = FLAT_SIZE;
 uint8_t flat_texel[max_textures] EWRAM_BSS; // by texture: a palette index
 
 // These two only as a map loads, but for seconds if from the cartridge.

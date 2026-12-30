@@ -31,6 +31,11 @@ void set_palette(const uint16_t * colours);
 struct view {
 	int rows, focal, columns;
 	const char * label;
+	// For a slow machine: fewer rows of the same view, each step fewer, that the loop draws while the frames are slow; the
+	// platform stretches whatever renderer::view_rows() there are over the same screen. rows 0: no more steps.
+	struct {
+		int rows, focal;
+	} fewer[2] = {};
 };
 int num_views();
 const view & view_of(int v);

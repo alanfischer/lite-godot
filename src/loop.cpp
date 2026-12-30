@@ -55,6 +55,7 @@ struct frame_info {
 } info;
 uint32_t fps_frames, fps_us, shown_fps10 = 0; // fps averaged over half a second
 bool flying_now = false; // walking by default
+int view_step = 0, view_slow = 0, view_spare = 0; // fit_view's
 bool still_now = false; // the player stands as they are (hold_still)
 uint32_t tick_acc_us; // time not yet ticked
 
@@ -244,6 +245,7 @@ void player(int32_t pos[3]) {
 
 void set_view(int v) {
 	view_index = v;
+	view_step = view_slow = view_spare = 0;
 #ifdef RENDER_WIDE
 	renderer::set_view(view_of(v).rows, view_of(v).focal, view_of(v).columns);
 #else
@@ -251,6 +253,36 @@ void set_view(int v) {
 #endif
 	show_view(v);
 }
+
+namespace {
+
+// The view has fewer rows (platform::view::fewer) while frames are slow, a step at a time: one down once two frames
+// running have taken too long, one up once eight have had time to spare. Not under a screen of the game's.
+void fit_view() {
+	constexpr uint32_t slow_us = 90000, spare_us = 70000;
+	constexpr int slow_frames = 2, spare_frames = 8;
+	const platform::view & v = view_of(view_index);
+	const int was = view_step;
+	view_slow = info.frame_us > slow_us ? view_slow + 1 : 0;
+	view_spare = info.frame_us < spare_us ? view_spare + 1 : 0;
+	if (app::screen())
+		view_step = 0;
+	else if (view_slow >= slow_frames && view_step < 2 && v.fewer[view_step].rows)
+		view_step++;
+	else if (view_spare >= spare_frames && view_step)
+		view_step--;
+	if (view_step == was)
+		return;
+	view_slow = view_spare = 0;
+	const int rows = view_step ? v.fewer[view_step - 1].rows : v.rows, focal = view_step ? v.fewer[view_step - 1].focal : v.focal;
+#ifdef RENDER_WIDE
+	renderer::set_view(rows, focal, v.columns);
+#else
+	renderer::set_view(rows, focal);
+#endif
+}
+
+} // namespace
 
 void hold_still(bool still) { still_now = still; }
 
@@ -337,6 +369,7 @@ bool frame() {
 			tick(tk, tp);
 		app::ticked();
 	}
+	fit_view();
 	if (ran)
 		info.tick_us = ticks_to_us(ticks() - t0) / ran;
 	if (app::screen()) {

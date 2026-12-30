@@ -28,14 +28,15 @@ namespace gba {
 constexpr uint32_t cpu_hz = 16777216;
 
 // The screen the vertical blank's interrupt (sound_gba.cpp's on_irq) shows next, if queued isn't
-// -1: platform_gba.cpp's buffer `queued`, by its DISPCNT and BG2's reference row (Q8). shown is the
-// buffer on the screen. Changed with the interrupt off.
+// -1: platform_gba.cpp's buffer `queued`, by its DISPCNT, BG2's reference row and its step down a line of the
+// screen (both Q8). shown is the buffer on the screen. Changed with the interrupt off.
 struct screen_switch {
 	uint16_t dispcnt;
 	int32_t bg2y;
+	uint16_t bg2pd;
 	int8_t queued, shown;
 };
-inline volatile screen_switch screens { 4 | 0x400, 0, -1, 0 };
+inline volatile screen_switch screens { 4 | 0x400, 0, 0x100, -1, 0 };
 
 // Cart timings: ROM 3/1 wait states with the prefetch buffer on, as carts run. A flashcart with slow memory
 // may not let them be set, and stays at 4/2 (0x4000: SuperFW's): build with that to time what it does.

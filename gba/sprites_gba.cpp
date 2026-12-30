@@ -58,7 +58,10 @@ int leaf_at(const int32_t feet[3], int32_t up) {
 }
 
 int leaf_of(const int32_t feet[3]) {
-	spot & s = spot_of[(uint32_t(feet[0] ^ feet[1] * 31 ^ feet[2] * 17) >> 16) % spots];
+	// Things stand on round numbers, so the low bits of where they are are the same for most: all the bits, to the top.
+	const uint32_t h = (static_cast<uint32_t>(feet[0] + feet[1] * 31 + feet[2] * 17) >> 16) * 0x9E3779B1u;
+	static_assert(spots == 64);
+	spot & s = spot_of[h >> 26];
 	if (s.leaf < 0 || s.pos[0] != feet[0] || s.pos[1] != feet[1] || s.pos[2] != feet[2]) {
 		int l = leaf_at(feet, 16 << 16); // off the floor
 		if (l == 0)
@@ -360,13 +363,13 @@ void draw_beam(const plot_base & base, const shown & s, int r, int g, int b, int
 
 // A sheet on the screen in the square at the view's right end, as tall as the view, as the
 // calculator draws it (sprites.cpp's draw): square on the screen, so as many columns across as
-// the screen's pixels down over two (a column is two pixels wide).
+// the screen's pixels down over two (a column is two pixels wide): 80, where the view's rows fill it.
 void draw_on_screen(uint16_t * fb, const sprites::item & it) {
 	sprites::sheet_info info;
 	const uint8_t * f = sprites::frame_of(it.sheet, it.column, it.dir);
 	if (!f || !sprites::info_of(it.sheet, info))
 		return;
-	const int rows = renderer::view_rows(), across = rows * row_px / 2;
+	const int rows = renderer::view_rows(), across = row_px == 2 ? 80 : rows * row_px / 2;
 	const sprites::placed at { int64_t(renderer::width - across) << 16, 0, int64_t(across) << 16, int64_t(rows) << 16,
 		renderer::near_plane };
 	uint8_t scratch[16];
