@@ -26,6 +26,10 @@ struct set {
 	uint32_t bits[max / 32] = {};
 
 	bool has(int k) const { return bits[k >> 5] >> (k & 31) & 1; }
+	void add(const set & more) {
+		for (int w = 0; w < max / 32; w++)
+			bits[w] |= more.bits[w];
+	}
 	void put(int k, bool in) { bits[k >> 5] = (bits[k >> 5] & ~(1u << (k & 31))) | static_cast<uint32_t>(in) << (k & 31); }
 	// Each, in the map's order.
 	template <class Each> void each(Each what) const {
@@ -41,6 +45,7 @@ struct state {
 	const map::entity * entities;
 	int nodes, count, left_out;
 	int num_moved, no_room; // no_room: times one was to be moved and the list was full
+	uint32_t changes; // goes up as any of them moves, and with each map: for what is kept of an answer
 	struct {
 		uint16_t number;
 		box at;
@@ -50,7 +55,9 @@ inline state now EWRAM_INLINE(triggers);
 
 // The map's, each where the map has it: as it begins.
 COLD_INLINE(triggers) inline void find(const uint8_t * map) {
+	const uint32_t changes = now.changes + 1;
 	now = state {};
+	now.changes = changes;
 	int n;
 	now.entities = map::entities(map, n);
 	now.tree = map::triggers(map, now.nodes);
@@ -66,10 +73,16 @@ inline int left_out() { return now.left_out + now.no_room; }
 inline const map::entity & at(int k) { return now.entities[now.which[k]]; }
 // Entity e's number, or -1.
 inline int number_of(const map::entity * e) {
-	for (int k = 0; k < now.count; k++)
-		if (&at(k) == e)
-			return k;
-	return -1;
+	const int which = static_cast<int>(e - now.entities);
+	int k = 0;
+	for (int past = now.count; k < past;) { // they are in the map's order
+		const int mid = (k + past) / 2;
+		if (now.which[mid] < which)
+			k = mid + 1;
+		else
+			past = mid;
+	}
+	return k < now.count && now.which[k] == which ? k : -1;
 }
 
 // Its place on the list of those moved, or -1.
@@ -89,6 +102,7 @@ inline box box_of(int k) {
 
 // Puts it at off (Q16 map units) from where the map has it. False, and it stays where it is, if too many have moved.
 inline bool move(int k, const int32_t off[3]) {
+	now.changes++;
 	int i = moved_at(k);
 	if (!(off[0] | off[1] | off[2])) {
 		if (i >= 0)
@@ -104,15 +118,13 @@ inline bool move(int k, const int32_t off[3]) {
 		now.moved[i].number = static_cast<uint16_t>(k);
 	}
 	const map::brush & b = *at(k).shape();
-	for (int a = 0; a < 3; a++) { // rounded outward, as brushes::put does
-		now.moved[i].at.mins[a] = static_cast<int16_t>(b.mins[a] + (off[a] >> 16));
-		now.moved[i].at.maxs[a] = static_cast<int16_t>(b.maxs[a] + ((off[a] + 0xFFFF) >> 16));
-	}
+	for (int a = 0; a < 3; a++)
+		map::moved_bound(b, a, off[a], now.moved[i].at.mins[a], now.moved[i].at.maxs[a]);
 	return true;
 }
 
 // Adds to found those that box lo to hi (whole map units) touches, a side against a side included.
-inline void touching(const int32_t lo[3], const int32_t hi[3], set & found) {
+PHYSICS_INLINE(triggers) inline void touching(const int32_t lo[3], const int32_t hi[3], set & found) {
 	const auto touches = [&](const int16_t mins[3], const int16_t maxs[3]) {
 		return hi[0] >= mins[0] && lo[0] <= maxs[0] && hi[2] >= mins[2] && lo[2] <= maxs[2] && hi[1] >= mins[1] && lo[1] <= maxs[1];
 	};

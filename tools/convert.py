@@ -396,17 +396,19 @@ def render_look(e):
     return False if mode == 4 and amount == 255 else ("mix", amount, None)
 
 
+def blended(blend, src, dst):
+    """Colours src (float32) over dst, as blend (render_look) has it."""
+    a = blend[1] / 255
+    if blend[0] == "add":
+        return (src * a + dst).clip(0, 255)
+    over = src if blend[2] is None else np.broadcast_to(np.float32(blend[2]), src.shape)
+    return (over * a + dst * (1 - a)).clip(0, 255)
+
+
 def blend_table(palette, blend, reserve0):
     """The palette index of each colour (row) blended over each (column)."""
     src = palette.astype(np.float32)
-    dst = src[None, :, :]
-    a = blend[1] / 255
-    if blend[0] == "add":
-        out = src[:, None, :] * a + dst
-    else:
-        over = src if blend[2] is None else np.repeat(np.float32([blend[2]]), 256, 0)
-        out = over[:, None, :] * a + dst * (1 - a)
-    out = out.clip(0, 255)
+    out = blended(blend, src[:, None, :], src[None, :, :])
     index = nearest(palette[1:], out) + 1 if reserve0 else nearest(palette, out)
     return index.astype(np.uint8).tobytes()
 
@@ -561,6 +563,17 @@ def facing(e):
     return max(float(e.get("angle", 0)), 0.0)
 
 
+def origin_of(e):
+    """Where an entity is, turned."""
+    return turned(map(float, e.get("origin", "0 0 0").split()))
+
+
+def model_of(e):
+    """Which of the BSP's models an entity is, or -1."""
+    model = e.get("model", "")
+    return int(model[1:]) if model.startswith("*") else -1
+
+
 def bound_of(model, origin):
     """Where a row of the models lump is, for an entity at origin (turned): its least x, y, z and its most, whole units."""
     a, b = turned(model[0:3]), turned(model[3:6])
@@ -571,10 +584,10 @@ def pack_triggers(ents, models):
     """The triggers section (map.h's trigger_node), and how many nodes are in it."""
     which, bounds = [], []
     for i, e in enumerate(ents):
-        model = e.get("model", "")
-        if e.get("classname", "").startswith("trigger_") and model.startswith("*") and int(model[1:]) < len(models):
+        model = model_of(e)
+        if e.get("classname", "").startswith("trigger_") and 0 <= model < len(models):
             which.append(i)
-            bounds.append(bound_of(models[int(model[1:])], turned(map(float, e.get("origin", "0 0 0").split()))))
+            bounds.append(bound_of(models[model], origin_of(e)))
 
     def around(some):
         return ([min(bounds[t][k] for t in some) for k in range(3)] + [max(bounds[t][k] for t in some) for k in range(3, 6)])
@@ -635,9 +648,10 @@ def pack_entities(ents, models, drawn):
     rows, brushes = [], b""
     size = struct.calcsize(ENTITY)
     for i, e in enumerate(ents):
-        origin = turned(map(float, e.get("origin", "0 0 0").split()))
-        model = e.get("model", "")
-        model = int(model[1:]) if model.startswith("*") else 0 if e.get("classname") == "worldspawn" else -1
+        origin = origin_of(e)
+        model = model_of(e)
+        if model < 0 and e.get("classname") == "worldspawn":
+            model = 0
         words = 0
         if 0 <= model < len(models):
             words = (size * (len(ents) - i) + len(brushes)) // 4
@@ -788,9 +802,8 @@ def main():
     models = bsp.rows("models")
     owner = {}
     for e in ents:
-        model = e.get("model", "")
-        if model.startswith("*") and 0 < int(model[1:]) < len(models):
-            owner[int(model[1:])] = e
+        if 0 < model_of(e) < len(models):
+            owner[model_of(e)] = e
     node_model = [0] * len(nodes)
     for m, row in enumerate(models[1:], 1):
         below = [row[9]]
@@ -853,23 +866,20 @@ def main():
             small.append((tw, th, rgb))
         else:
             small.append(downsample(rgb, w, h))
-    solid = {}  # --solid-water: by face, its texture, made for it
+    solid, made = {}, {}  # --solid-water: by face, its texture, made for it; and those by what they are made of
     for ni, nd in enumerate(nodes if args.solid_water else ()):
         for fi in range(nd[9], nd[9] + nd[10]):
             look = looks[fi]
             if look and look[0] and look[0][0] == "mix" and owner[node_model[ni]]["classname"] == "func_water":
                 key = texinfo[faces[fi][4]][8], look[0]
-                if key not in solid:
-                    _, amount, rgb = look[0]
-                    tw, th, over = small[key[0]]
-                    over = np.float32(over if rgb is None else np.broadcast_to(np.float32(rgb), over.shape))
-                    mixed = over * (amount / 255) + np.float32(args.solid_water) * (1 - amount / 255)
-                    solid[key] = len(small)
-                    small.append((tw, th, mixed.round().astype(np.uint8)))
+                if key not in made:
+                    tw, th, rgb = small[key[0]]
+                    made[key] = len(small)
+                    small.append((tw, th, blended(look[0], np.float32(rgb), np.float32(args.solid_water)).round().astype(np.uint8)))
                     tex_names.append(tex_names[key[0]])
                     tex_src.append(tex_src[key[0]])
                     tex_clear.append(None)
-                solid[fi] = solid[key]
+                solid[fi] = made[key]
                 looks[fi] = False, look[1]
     blends = sorted({look[0] for look in looks.values() if look and look[0]}, key=repr)
     if len(blends) > MAX_BLENDS:

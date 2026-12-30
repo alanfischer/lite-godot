@@ -86,20 +86,19 @@ __attribute__((target("arm"), noinline)) void on_irq() {
 	}
 #endif
 	const int queued = gba::screens.queued;
-	if (queued >= 0) {
+	bool show = queued >= 0;
+#ifdef HUD_STRIP
+	show = show || gba::screens.strip; // the one there is, again, after the strip
+#endif
+	if (show) {
 		REG_DISPCNT = gba::screens.dispcnt;
 		REG_BG2Y = gba::screens.bg2y;
 		REG_BG2PD = gba::screens.bg2pd;
+	}
+	if (queued >= 0) {
 		gba::screens.shown = static_cast<int8_t>(queued);
 		gba::screens.queued = -1;
 	}
-#ifdef HUD_STRIP
-	else if (gba::screens.strip) { // the one there is, again
-		REG_DISPCNT = gba::screens.dispcnt;
-		REG_BG2Y = gba::screens.bg2y;
-		REG_BG2PD = gba::screens.bg2pd;
-	}
-#endif
 	bool changed = false;
 	stream * const all[2] = { &music, &voice };
 	for (stream * s : all)

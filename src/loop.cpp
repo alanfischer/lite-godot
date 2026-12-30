@@ -83,7 +83,6 @@ void settle() {
 	memcpy(flown_before, cam.pos, sizeof flown_before);
 }
 
-#ifdef HUD_STRIP
 // What is said and the frame rate, on the strip: the last line on its last, the one before beside the rate. How many are left to go
 // over the view, if there are more: the first ones.
 COLD int fill_strip(caption::rows & said) {
@@ -93,6 +92,8 @@ COLD int fill_strip(caption::rows & said) {
 	strip_text(1, rows ? said[rows - 1] : "");
 	return rows > strip_lines ? rows - 1 : 0;
 }
+
+#ifdef HUD_STRIP
 COLD // the text over the view is little then
 #else
 WARM_ARM
@@ -106,13 +107,8 @@ void draw_hud(renderer::pixel * fb) {
 #endif
 	int top = 2; // the next line's row
 	caption::rows said;
-	int rows = 0;
-	bool strip = false;
-#ifdef HUD_STRIP
-	strip = has_strip();
-	if (strip)
-		rows = fill_strip(said);
-#endif
+	const bool strip = has_strip();
+	int rows = strip ? fill_strip(said) : 0;
 	if (!strip) {
 		char line[16], num[16];
 		hud::cat(hud::cat(line, hud::tenths(shown_fps10, num)), " FPS"); // the only line at the top
@@ -267,39 +263,14 @@ void player(int32_t pos[3]) {
 		walk::origin(pos);
 }
 
-void set_view(int v) {
-	view_index = v;
-	view_step = view_slow = view_spare = 0;
-#ifdef RENDER_WIDE
-	renderer::set_view(view_of(v).rows, view_of(v).focal, view_of(v).columns);
-#else
-	renderer::set_view(view_of(v).rows, view_of(v).focal);
-#endif
-	show_view(v);
-}
-
 namespace {
 
-// The view has fewer rows (platform::view::fewer) while frames are slow, a step at a time: one down once two frames
-// running have taken too long, one up once eight have had time to spare. Not under a screen of the game's, nor the key help,
-// which wants the rows.
-void fit_view() {
-	constexpr uint32_t slow_us = 90000, spare_us = 70000;
-	constexpr int slow_frames = 2, spare_frames = 8;
+// The view shown with all its rows (step 0) or fewer (platform::view::fewer), and as wide a look down as with all.
+void take_step(int step) {
 	const platform::view & v = view_of(view_index);
-	const int was = view_step;
-	view_slow = info.frame_us > slow_us ? view_slow + 1 : 0;
-	view_spare = info.frame_us < spare_us ? view_spare + 1 : 0;
-	if (app::screen() || help_us)
-		view_step = 0;
-	else if (view_slow >= slow_frames && view_step < 2 && v.fewer[view_step].rows)
-		view_step++;
-	else if (view_spare >= spare_frames && view_step)
-		view_step--;
-	if (view_step == was)
-		return;
+	view_step = step;
 	view_slow = view_spare = 0;
-	const int rows = view_step ? v.fewer[view_step - 1].rows : v.rows, focal = view_step ? v.fewer[view_step - 1].focal : v.focal;
+	const int rows = step ? v.fewer[step - 1] : v.rows, focal = (v.focal * rows + v.rows / 2) / v.rows;
 #ifdef RENDER_WIDE
 	renderer::set_view(rows, focal, v.columns);
 #else
@@ -307,7 +278,33 @@ void fit_view() {
 #endif
 }
 
+// The view has fewer rows (platform::view::fewer) while frames are slow, a step at a time: one down once two frames
+// running have taken too long, one up once eight have had time to spare. Not under a screen of the game's, nor the key help,
+// which wants the rows.
+void fit_view() {
+	constexpr uint32_t slow_us = 90000, spare_us = 70000;
+	constexpr int slow_frames = 2, spare_frames = 8;
+	constexpr int steps = sizeof platform::view::fewer / sizeof(int);
+	int step = view_step;
+	view_slow = info.frame_us > slow_us ? view_slow + 1 : 0;
+	view_spare = info.frame_us < spare_us ? view_spare + 1 : 0;
+	if (app::screen() || help_us)
+		step = 0;
+	else if (view_slow >= slow_frames && step < steps && view_of(view_index).fewer[step])
+		step++;
+	else if (view_spare >= spare_frames && step)
+		step--;
+	if (step != view_step)
+		take_step(step);
+}
+
 } // namespace
+
+void set_view(int v) {
+	view_index = v;
+	take_step(0);
+	show_view(v);
+}
 
 void hold_still(bool still) { still_now = still; }
 

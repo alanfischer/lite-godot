@@ -27,9 +27,8 @@ namespace gba_sprites {
 void ahead(const sprites::item * items, int n);
 // Once the renderer has drawn the frame into fb, before the HUD: draws them into it.
 void draw(uint16_t * fb);
-// The screen's pixels down a row of the view (2: each row shown twice): a held weapon's square is
-// square on the screen.
-void set_row_px(int px);
+// The lines of the screen the view fills, however few its rows: a held weapon's square is square on the screen.
+void set_view_lines(int lines);
 // A new map's palette (BGR555): the colours matched to the old one are forgotten.
 void set_palette(const uint16_t * colours);
 

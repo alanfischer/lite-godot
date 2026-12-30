@@ -44,8 +44,9 @@ inline volatile screen_switch screens { 4 | 0x400, 0, 0x100, -1, 0, false };
 // black too, for the text below. The page's row past the last, on the screen's last line, is colour 0: black.
 #ifdef HUD_STRIP
 constexpr int half_rows = 64, strip_line = 128, strip_row = 129;
+constexpr int second_half = half_rows + 1; // the row of a page its second buffer of them starts at: a black one between
 #else
-constexpr int half_rows = 80;
+constexpr int half_rows = 80, second_half = half_rows;
 #endif
 
 // Cart timings: ROM 3/1 wait states with the prefetch buffer on, as carts run. A flashcart with slow memory

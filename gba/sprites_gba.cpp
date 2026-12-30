@@ -20,7 +20,7 @@ constexpr int fog_steps = 8;
 constexpr int cached_sheets = 16;
 
 const uint16_t * pal; // the map's colours, BGR555
-int row_px = 2; // the screen's pixels down a row of the view: 2 when each row is shown twice
+int view_lines = 160; // of the screen, that the view fills
 
 // The frame's sprites, the farthest first, and what the walk left open of each.
 struct shown {
@@ -363,13 +363,13 @@ void draw_beam(const plot_base & base, const shown & s, int r, int g, int b, int
 
 // A sheet on the screen in the square at the view's right end, as tall as the view, as the
 // calculator draws it (sprites.cpp's draw): square on the screen, so as many columns across as
-// the screen's pixels down over two (a column is two pixels wide): 80, where the view's rows fill it.
+// the screen's lines down over two (a column is two pixels wide).
 void draw_on_screen(uint16_t * fb, const sprites::item & it) {
 	sprites::sheet_info info;
 	const uint8_t * f = sprites::frame_of(it.sheet, it.column, it.dir);
 	if (!f || !sprites::info_of(it.sheet, info))
 		return;
-	const int rows = renderer::view_rows(), across = row_px == 2 ? gba::half_rows : rows * row_px / 2;
+	const int rows = renderer::view_rows(), across = view_lines / 2;
 	const sprites::placed at { int64_t(renderer::width - across) << 16, 0, int64_t(across) << 16, int64_t(rows) << 16,
 		renderer::near_plane };
 	uint8_t scratch[16];
@@ -486,7 +486,7 @@ void draw(uint16_t * fb) {
 	draw_cycles += gba::cycles() - t0;
 }
 
-void set_row_px(int px) { row_px = px; }
+void set_view_lines(int lines) { view_lines = lines; }
 
 void set_palette(const uint16_t * colours) {
 	pal = colours;

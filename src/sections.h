@@ -5,7 +5,7 @@
 
 #if defined(__arm__)
 #define EWRAM_BSS __attribute__((section(".ewram_bss")))
-// For an inline variable or function (COLD_INLINE), by a name no other has: two in one section are one group to the linker, and
+// For an inline variable or function (COLD_INLINE, PHYSICS_INLINE), by a name no other has: two in one section are one group to the linker, and
 // where it has another file's copy of the first, the second goes with it, unsaid.
 #define EWRAM_INLINE(name) __attribute__((section(".ewram_bss.inline." #name)))
 #define IWRAM_DATA __attribute__((section(".iwram_data")))
@@ -21,6 +21,8 @@
 #define WARM_BRUSH_ARM __attribute__((target("arm"), section(".warm.brush"), noinline))
 #define COLD __attribute__((section(".rom_text"), noinline)) // run once a frame or less: ROM
 #define COLD_INLINE(name) __attribute__((section(".rom_text.inline." #name), noinline)) // the same, for an inline function
+// An inline function that a tick runs a lot of: IWRAM, while nothing is drawn (gba.ld).
+#define PHYSICS_INLINE(name) __attribute__((section(".iwram_physics.inline." #name), noinline))
 #else
 #define EWRAM_BSS
 #define EWRAM_INLINE(name)
@@ -35,4 +37,5 @@
 #define WARM_BRUSH_ARM
 #define COLD
 #define COLD_INLINE(name)
+#define PHYSICS_INLINE(name)
 #endif

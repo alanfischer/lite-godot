@@ -53,8 +53,7 @@ inline void put(one & b, const int32_t off[3]) {
 		const int32_t to = b.is->pos[i] + off[i];
 		same = same && to == b.at[i];
 		b.at[i] = to;
-		b.mins[i] = static_cast<int16_t>(b.shape->mins[i] + (off[i] >> 16));
-		b.maxs[i] = static_cast<int16_t>(b.shape->maxs[i] + ((off[i] + 0xFFFF) >> 16));
+		map::moved_bound(*b.shape, i, off[i], b.mins[i], b.maxs[i]);
 	}
 	b.moved = b.moved || !same;
 }

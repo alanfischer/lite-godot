@@ -1426,22 +1426,30 @@ inline int face_verts(const uint16_t * fv, int n, int gone) {
 #endif
 
 #ifdef __arm__
-// DMA 3, a little at a time: no interrupt is taken during one, and the strip's (HUD_STRIP) can't wait long.
-COLD void copy_words(const void * from, void * to, uint32_t words) {
-	volatile uint32_t * const dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
-	uint32_t at = reinterpret_cast<uint32_t>(from), end = reinterpret_cast<uint32_t>(to);
+// DMA 3, words of 32 bits. The CPU waits till it is done, and no interrupt is taken: the strip's (HUD_STRIP) can't wait long,
+// so a little at a time with that.
 #ifdef HUD_STRIP
-	constexpr uint32_t most = 64;
-	for (; words > most; words -= most, at += 4 * most, end += 4 * most) {
-		dma3[0] = at;
-		dma3[1] = end;
-		dma3[2] = 0x84000000u | most; // enable, 32 bit
-	}
+constexpr uint32_t dma_most = 64;
+#else
+constexpr uint32_t dma_most = ~0u;
 #endif
-	dma3[0] = at;
-	dma3[1] = end;
-	dma3[2] = 0x84000000u | words;
+enum class dma : uint32_t { copy = 0x84000000, fill = 0x85000000 }; // fill: all of them the word at from
+__attribute__((always_inline)) inline void run_dma(dma what, const void * from, void * to, uint32_t words) {
+	volatile uint32_t * const dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
+	uint32_t src = reinterpret_cast<uint32_t>(from), dst = reinterpret_cast<uint32_t>(to);
+	const auto run = [&](uint32_t n) {
+		dma3[0] = src;
+		dma3[1] = dst;
+		dma3[2] = static_cast<uint32_t>(what) | n;
+	};
+	for (; words > dma_most; words -= dma_most, dst += 4 * dma_most) {
+		run(dma_most);
+		if (what == dma::copy)
+			src += 4 * dma_most;
+	}
+	run(words);
 }
+COLD void copy_words(const void * from, void * to, uint32_t words) { run_dma(dma::copy, from, to, words); }
 // Textures copied from the cartridge to where they read faster (texture_slots): the ones that lately cover most of the
 // screen, which on most maps are a few. First the slots, then those a frame draws that aren't in one, till there is no room.
 constexpr uint32_t texture_size = 64 * 64;
@@ -2640,11 +2648,8 @@ NOINLINE void fill_gaps(int y0, int y1, int index) {
 				*p++ = c;
 			int words = static_cast<int>(e - p) >> 1;
 #if defined(__arm__)
-			if (words) { // DMA 3, 32 bits a unit from a fixed source: the CPU waits till it is done
-				volatile uint32_t * dma3 = reinterpret_cast<volatile uint32_t *>(0x040000D4);
-				dma3[0] = reinterpret_cast<uint32_t>(&cc);
-				dma3[1] = reinterpret_cast<uint32_t>(p);
-				dma3[2] = 0x85000000u | static_cast<uint32_t>(words); // enable, 32 bit, source fixed
+			if (words) {
+				run_dma(dma::fill, &cc, p, static_cast<uint32_t>(words));
 				p += 2 * words;
 			}
 #else
@@ -2820,12 +2825,14 @@ COLD void set_view(int rows, int focal) {
 	// Column x looks atan((x + 1/2) / (width / 2) - 1) aside: the panorama's column c that way, from the
 	// view's left edge, is the last whose own left edge isn't past it.
 	constexpr int step = 1024 / map::sky_columns, eighth = map::sky_columns / 8;
-	for (int x = 0, c = 0; x < width; x++) {
+	static int made_for EWRAM_BSS; // the width: a view may only have other rows
+	for (int x = 0, c = 0; width != made_for && x < width; x++) {
 		const int32_t aside = 2 * x + 1 - width; // over width
 		while (c < 2 * eighth - 1 && sinq((c + 1 - eighth) * step) * width <= aside * cosq((c + 1 - eighth) * step))
 			c++;
 		sky_col[x] = static_cast<uint8_t>(c);
 	}
+	made_for = width;
 	sky_v_cy = INT32_MIN;
 }
 

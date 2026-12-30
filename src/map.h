@@ -256,6 +256,11 @@ struct brush {
 	uint16_t convex; // 1: no face of it can hide another, so they go in any order
 	uint16_t pad;
 };
+// Where b is along axis i, off (Q16) from where the map has it: rounded outward.
+inline void moved_bound(const brush & b, int i, int32_t off, int16_t & min, int16_t & max) {
+	min = static_cast<int16_t>(b.mins[i] + (off >> 16));
+	max = static_cast<int16_t>(b.maxs[i] + ((off + 0xFFFF) >> 16));
+}
 inline const brush * entity::shape() const {
 	return brush_at ? reinterpret_cast<const brush *>(reinterpret_cast<const uint8_t *>(this) + 4 * brush_at) : nullptr;
 }
@@ -269,7 +274,8 @@ inline const entity * entities(const uint8_t * blob, int & count) {
 
 // The triggers (triggers.h), those of the map's entities called "trigger_" that have a piece of it, by where it has them: a
 // tree of two ways, a trigger at each end, depth first. A node's first child is the next node, and what is past all that is
-// below it, for a box that doesn't touch it, is node past. After the nodes, each trigger's entity, a uint16_t each.
+// below it, for a box that doesn't touch it, is node past. After the nodes, each trigger's entity, a uint16_t each, in
+// the map's order.
 struct trigger_node {
 	int16_t mins[3], maxs[3]; // whole map units, as brush's
 	uint16_t past;
