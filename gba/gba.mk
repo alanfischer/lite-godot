@@ -10,7 +10,7 @@
 #   HOP_GODOT, HOP, PMOVE   where hop-godot, hop and pmove-godot are (by default beside lite-godot)
 #
 # $(eval $(call gba_rom,name,TITLE,FLAGS,CODE)) makes $(B)/name.gba, platform_gba.cpp compiled with
-# FLAGS (none for the game itself); CODE is the four letters a real cart's header has (gbafix).
+# FLAGS (none for the game itself); CODE is the four letters a real cart's header has.
 # The game assembles its data, the maps and resource_pack (resources.h), into $(B)/gamedata.o.
 #
 # Needs arm-none-eabi-gcc with its libstdc++ headers (devkitARM's, or a distribution's:
@@ -119,7 +119,7 @@ $(B)/$(1).elf: $$(OBJS) $(B)/platform_$(1).o $(NG)/gba.ld $(PHYSICS_LD) $(SPRITE
 	$$(CXX) $$(LDFLAGS) $$(OBJS) $(B)/platform_$(1).o -lstdc++ -lc -lgcc -o $$@ -Wl,-Map,$(B)/$(1).map
 $(B)/$(1).gba: $(B)/$(1).elf $(NG)/gbaheader.py
 	$$(OBJCOPY) -O binary $$< $$@
-	$$(PYTHON) $(NG)/gbaheader.py $$@ $(2)
+	$$(PYTHON) $(NG)/gbaheader.py $$@ $(2) $(4)
 	$$(if $$(GBAFIX),$$(GBAFIX) -t$(2) $(if $(4),-c$(4)) $$@)
 	@$$(CROSS)size $$<
 endef

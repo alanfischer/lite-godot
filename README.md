@@ -120,6 +120,7 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `gba/platform_gba.cpp`, `sprites_gba.cpp`, `sound_gba.cpp` | the GBA's side of `platform.h`: its screen, keys and clock; the sprites, drawn into the frame; music and voices from the cartridge |
 | `gba/*.s`, `gba.ld`, `fixed16_gba.*`, `hull_walk.cpp` | its start-up, its memory, and what runs from its fast RAM |
 | `gba/mgba_run.c` | runs a ROM in mGBA with no screen, and saves the frames it asks for |
+| `gba/release.sh` | builds a game's ROM and puts it on a SuperFW flashcart's SD card, for the game's own `release_gba.sh` |
 | `gba/sound.py`, `gbaheader.py` | a recording as the GBA plays it; a ROM's header |
 | `lite.mk` | the flags every compile on the engine shares |
 | `tests/run.sh` | all of its tests |
