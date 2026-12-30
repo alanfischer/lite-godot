@@ -163,10 +163,15 @@ The host also chooses what the script's floats are: single precision, or whole t
 the script runs in integers on the devices. A real times a real is refused for now, because a host's
 real may be a plain integer; a fixed-point real type would allow it.
 
-For a game object, `--forward` writes the C++ host too: each function hands on to one of the same
-name on the object's body. The object's rules are then a brain in GDScript, and its body is a node in
-Godot and a struct on the devices. Wizard Wars' pickups and spells
-are made that way.
+A script may be its own host: it extends a class, and says all it needs of each build with `@abstract`
+functions.
+
+`--forward` writes the C++ host too: what the scripts ask for and don't define, each handed on to the
+function of the same name on a body. In Godot the script is then the object's own, a node or the base of
+one, and on the devices its C++ is a member of the struct whose rules it holds. Wizard Wars' spells,
+doors and goals are made that way (its `src/shared/`). The host may be a script of the game's own, in another
+folder than the script: what is used of it, its functions, its enums and the variables that start as a
+number, a bool or an enum's value, the C++ host has too.
 
 Two copies of a host can still drift apart, so play the same scenarios through both and compare:
 Wanderyn's `native/tests/` does it with hand-written and random ones. `--check` fails when a generated
