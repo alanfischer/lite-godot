@@ -9,18 +9,24 @@ namespace space {
 
 constexpr int32_t metre = 40 << 16; // Q16 map units
 
-// sin of a (1024 to a turn), Q14: a quarter wave by its own Taylor series, plenty for placing.
-inline int32_t sin1024(int a) {
+// A quarter wave, Q14, by its own Taylor series, plenty for placing. Worked out as this is compiled: its divisions are of 64 bits.
+struct quarter_wave {
+	int16_t at[257] {};
+	constexpr quarter_wave() {
+		for (int a = 0; a <= 256; a++) {
+			// x in radians, Q14: a 2 pi / 1024
+			const int64_t x = int64_t(a) * 102944 / 1024; // 2 pi in Q14 is 102944
+			const int64_t x2 = x * x >> 14, x3 = x2 * x >> 14, x5 = x3 * x2 >> 14, x7 = x5 * x2 >> 14;
+			at[a] = static_cast<int16_t>(x - x3 / 6 + x5 / 120 - x7 / 5040);
+		}
+	}
+};
+inline constexpr quarter_wave quarter;
+// sin of a (1024 to a turn), Q14.
+constexpr int32_t sin1024(int a) {
 	a &= 1023;
-	const bool neg = a >= 512;
-	a &= 511;
-	if (a > 256)
-		a = 512 - a;
-	// x in radians, Q14: a 2 pi / 1024
-	const int64_t x = int64_t(a) * 102944 / 1024; // 2 pi in Q14 is 102944
-	const int64_t x2 = x * x >> 14, x3 = x2 * x >> 14, x5 = x3 * x2 >> 14, x7 = x5 * x2 >> 14;
-	const int32_t s = static_cast<int32_t>(x - x3 / 6 + x5 / 120 - x7 / 5040);
-	return neg ? -s : s;
+	const int32_t s = quarter.at[a & 256 ? 512 - (a & 511) : a & 255];
+	return a >= 512 ? -s : s;
 }
 inline int32_t cos1024(int a) { return sin1024(a + 256); }
 // The way yaw faces, Q14: along x, and along z. Its right is (-way_z, way_x).
