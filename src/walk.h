@@ -6,6 +6,7 @@
 #pragma once
 #include <stdint.h>
 
+#include "ladders.h"
 #include "render.h"
 #include "walk_player.h"
 
@@ -18,6 +19,10 @@ inline constexpr uint32_t tick_us = 50000;
 // at the map's start. Called again with another map, it starts over there. False if the hull blob
 // is rejected.
 bool init(const uint8_t * map, const uint8_t * hulls);
+
+// The map from its beginning again: a new world, with nothing in it but the map, its ladders and the
+// player, at the map's start. False if the player doesn't fit there.
+bool begin();
 
 // The player standing where the eye is (Q16 map units), still. False, and the player left where
 // it was, if its box doesn't fit there: in a wall, or outside the map.
@@ -38,16 +43,22 @@ void origin(int32_t o[3]);
 // Adds vel (Q16 map units a second) to the player's velocity: a blast's push.
 void push(const int32_t vel[3]);
 
+// How the player moves, from its next tick on: the game's player_config.h, till the game changes it.
+pmove::config & how();
+
 // The player itself, for what moves it besides its own walking (pushers.h).
 pmove::player & body();
 
-// Whether the last tick had the player on a ladder.
+// What the player climbs besides the map's ladders: none, till the game puts one there (ladders.h).
+ladders::pole & pole();
+
+// Whether the last tick had the player on a ladder, or that.
 bool on_ladder();
 
 // The player's world: the simulator, the level, the ladders, and the player's body (self). Others share it
 // (a game's creatures add their own bodies), through a copy, each with its own
-// self. It is made anew whenever the player is placed (place_eye, init): generation counts the
-// times, so that whoever added bodies knows to add them again.
+// self. It is made anew as the map begins (init, begin), and never while it is played: placing the
+// player only moves its body. generation counts the times, for whoever adds bodies later than that.
 walk_player::player_world * world();
 uint32_t generation();
 // The player's body out of everyone's way, while flying: placed again by the next tick.

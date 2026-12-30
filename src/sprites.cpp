@@ -11,6 +11,7 @@
 #include "angle.h"
 #include "render.h"
 #include "sections.h"
+#include "space.h"
 
 namespace sprites {
 namespace {
@@ -38,6 +39,7 @@ struct sheet {
 constexpr int max_sets = 32, per_set = 16; // max_sets: loop.cpp's max_loaded
 const header * sets_[max_sets];
 int num_sets = 0;
+uint32_t generation_ = 0;
 
 const anim_info * anims_of(const header * h) { return reinterpret_cast<const anim_info *>(h + 1); }
 const sheet * sheets_of(const header * h) { return reinterpret_cast<const sheet *>(anims_of(h) + h->anims); }
@@ -80,7 +82,11 @@ bool add(const uint8_t * blob, int anims) {
 	return true;
 }
 
-void clear() { num_sets = 0; }
+void clear() {
+	num_sets = 0;
+	generation_++;
+}
+uint32_t generation() { return generation_; }
 
 int sheet_of(const char * name) {
 	for (int k = 0; k < num_sets; k++)
@@ -192,6 +198,80 @@ bool place_spot(const screen & to, const int32_t pos[3], int32_t radius, placed 
 	r = r < (1 << 16) ? (1 << 16) : r > (60 << 16) ? (60 << 16) : r;
 	out = placed { sx - r, sy - r, 2 * r, 2 * r, z };
 	return true;
+}
+
+bool place_beam(const screen & to, const int32_t a[3], const int32_t b[3], int32_t radius, placed & out, quad & q) {
+	constexpr int32_t nearest = renderer::near_plane * 4;
+	int32_t v[2][3];
+	renderer::to_view(a, v[0]);
+	renderer::to_view(b, v[1]);
+	if (v[0][2] < nearest && v[1][2] < nearest)
+		return false;
+	for (int i = 0; i < 2; i++) // from where it comes into view
+		if (int32_t * p = v[i], * o = v[1 - i]; p[2] < nearest) {
+			const int64_t t = div16(nearest - p[2], o[2] - p[2]);
+			for (int k = 0; k < 2; k++)
+				p[k] += static_cast<int32_t>((int64_t(o[k]) - p[k]) * t >> 16);
+			p[2] = nearest;
+		}
+	// Each end on the screen, and how wide it is there, down the screen.
+	const int64_t half = renderer::width / 2, fy = renderer::focal_rows();
+	int64_t x[2], y[2], wide[2];
+	for (int i = 0; i < 2; i++) {
+		const int64_t r = div16(int64_t(1) << 24, v[i][2]); // Q24 1 / z, z in map units
+		auto over_z = [r](int64_t m) { return m * r >> 32; }; // Q8
+		x[i] = to.x0 * 256 + ((half << 8) + over_z(half * v[i][0])) * to.xscale2 / 2;
+		y[i] = to.y0 * 256 + ((int64_t(renderer::centre_row()) << 8) + over_z(fy * v[i][1])) * to.yscale2 / 2;
+		wide[i] = over_z(fy * radius) * to.yscale2 / 2;
+		wide[i] = wide[i] < 128 ? 128 : wide[i]; // a row, or it would come and go
+		if (x[i] > 1 << 22 || x[i] < -(1 << 22) || y[i] > 1 << 22 || y[i] < -(1 << 22))
+			return false;
+	}
+	// Across it, as it looks: a pixel need not be as wide as it is tall, so along it is measured in rows.
+	const int64_t tall = fy * to.yscale2, broad = half * to.xscale2;
+	const int64_t dx = (x[1] - x[0]) * div16(tall, broad) >> 16, dy = y[1] - y[0], thin = div16(broad, tall);
+	const int64_t len = space::isqrt(dx * dx + dy * dy);
+	for (int i = 0; i < 2; i++) {
+		const int64_t part = len ? div16(wide[i], len) : 0; // no 64-bit division here, nor per row: they are slow (place())
+		const int64_t nx = (-dy * part >> 16) * thin >> 16, ny = len ? dx * part >> 16 : wide[i];
+		q.x[3 * i] = static_cast<int32_t>(x[i] + nx), q.y[3 * i] = static_cast<int32_t>(y[i] + ny);
+		q.x[1 + i] = static_cast<int32_t>(x[i] - nx), q.y[1 + i] = static_cast<int32_t>(y[i] - ny);
+	}
+	int32_t x0 = q.x[0], x1 = x0, y0 = q.y[0], y1 = y0;
+	for (int i = 1; i < 4; i++) {
+		x0 = q.x[i] < x0 ? q.x[i] : x0, x1 = q.x[i] > x1 ? q.x[i] : x1;
+		y0 = q.y[i] < y0 ? q.y[i] : y0, y1 = q.y[i] > y1 ? q.y[i] : y1;
+	}
+	out = placed { int64_t(x0) << 8, int64_t(y0) << 8, int64_t(x1 - x0 + 256) << 8, int64_t(y1 - y0) << 8, v[0][2] / 2 + v[1][2] / 2 };
+	return true;
+}
+
+void quad::rows(int y0, int y1, uint8_t * xa, uint8_t * xb) const {
+	const int n = y1 - y0;
+	memset(xa, 255, n);
+	memset(xb, 0, n);
+	for (int i = 0; i < 4; i++) { // each side, down the rows whose middles it passes
+		const int k = (i + 1) & 3, top = y[i] < y[k] ? i : k, end = i ^ k ^ top;
+		int r = (y[top] + 127) >> 8, to = (y[end] + 127) >> 8;
+		r = r > y0 ? r : y0;
+		to = to < y1 ? to : y1;
+		if (r >= to)
+			continue;
+		const int32_t dx = x[end] - x[top];
+		const int64_t size = div16(dx < 0 ? -dx : dx, y[end] - y[top]), slope = dx < 0 ? -size : size;
+		// Q12 columns from here: 32 bits hold any there are, and each row is an addition.
+		int32_t at = static_cast<int32_t>((int64_t(x[top]) << 4) + (slope * (r * 256 + 128 - y[top]) >> 12)) + 2048;
+		const int32_t step = static_cast<int32_t>(slope >> 4);
+		for (r -= y0, to -= y0; r < to; r++, at += step) {
+			const int c = at >> 12;
+			const uint8_t in = static_cast<uint8_t>(c < 0 ? 0 : c > renderer::width ? renderer::width : c);
+			xa[r] = in < xa[r] ? in : xa[r];
+			xb[r] = in > xb[r] ? in : xb[r];
+		}
+	}
+	for (int r = 0; r < n; r++)
+		if (xa[r] == xb[r] && xb[r] && xb[r] < renderer::width)
+			xb[r]++;
 }
 
 // laid::row_y.

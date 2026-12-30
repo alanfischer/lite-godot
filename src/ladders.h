@@ -21,6 +21,27 @@ using walk_player::F;
 // it has no normal, and the player goes where they look.
 constexpr int32_t free_climb = 3 * space::metre;
 
+// Something of the game's own that the player climbs from any side, a stalk, a pole: where its foot is, Q16 map units, how tall it
+// is, 0 for none, and how far out from its middle it is caught, each way across. It is as good as an Area3D's box, no more: what of
+// it stops the player is a body the game adds.
+struct pole {
+	int32_t foot[3] {}, tall = 0, reach = 0;
+
+	// Whether p's box touches it, and into normal the way from its middle to them, level.
+	bool on(const pmove::player & p, F normal[3]) const {
+		constexpr int32_t half = 16 << 16, up = pmove::feet_below_origin << 16; // hull 1's
+		const int32_t x = p.origin[0].raw - foot[0], y = p.origin[1].raw - foot[1], z = p.origin[2].raw - foot[2];
+		const auto within = [](int32_t v, int32_t r) { return v <= r && v >= -r; };
+		if (!tall || !within(x, reach + half) || !within(z, reach + half) || y < -up || y > tall + up)
+			return false;
+		const int64_t away = space::length(x, z);
+		normal[0] = away < space::metre / 30 ? F {} : F::from_raw(ratio16(x, away));
+		normal[1] = F {};
+		normal[2] = away < space::metre / 30 ? F::from_int(1) : F::from_raw(ratio16(z, away));
+		return true;
+	}
+};
+
 class triggers {
 public:
 	static constexpr int max = 32;

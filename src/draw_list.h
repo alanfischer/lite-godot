@@ -72,4 +72,16 @@ inline item spot_item(const int32_t * pos, int32_t radius, uint16_t colour, bool
 	return o;
 }
 
+// A point of a beam as one, that goes on to the next item's; the last is a beam_end_item.
+inline item beam_item(const int32_t * pos, int32_t radius, uint16_t colour, int level = 256) {
+	item o = spot_item(pos, radius, colour, true, level);
+	o.sheet = beam_sheet;
+	return o;
+}
+inline item beam_end_item(const int32_t * pos) {
+	item o = spot_item(pos, 0, 0);
+	o.sheet = beam_end;
+	return o;
+}
+
 } // namespace sprites

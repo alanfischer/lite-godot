@@ -196,6 +196,7 @@ void begin(const char * name, const int * cameras, int n) {
 	tour_pos = -1; // the next camera is then the first
 	flying_now = false;
 	still_now = false;
+	walk::begin();
 	jump_to(0); // the player start
 	banner = name;
 	banner_us = 2000000;

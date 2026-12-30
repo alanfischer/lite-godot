@@ -1025,7 +1025,12 @@ class Writer:
             v = self.cname(st.var)
             cmp = ">" if down else "<"
             inc = f"++{v}" if step == "1" else f"{v} += {step}"
-            out.append(f"{pad}for (int32_t {v} = {lo}; {v} {cmp} {hi}; {inc}) {{{self.tail(st)}")
+            # GDScript works range()'s end out once; a constant can go where it's compared.
+            end = parts[0 if len(parts) == 1 else 1][0]
+            once = "" if re.fullmatch(r"-?\s*\w+", end) and end.lstrip("- ").upper() == end.lstrip("- ") else f", {v}_end = {hi}"
+            if once:
+                hi = f"{v}_end"
+            out.append(f"{pad}for (int32_t {v} = {lo}{once}; {v} {cmp} {hi}; {inc}) {{{self.tail(st)}")
             self.block(st.body, d + 1, out, {st.var: INT})
             out.append(f"{pad}}}")
         elif k == "match":

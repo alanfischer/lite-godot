@@ -28,7 +28,7 @@ inline void place(body & b, const int32_t feet[3]) {
 	for (int i = 0; i < 3; i++)
 		b.mover.origin[i] = pmove::F::from_raw(feet[i] + (i == 1 ? body_feet : 0));
 }
-// Into world, standing at feet: again each time the world is made anew (walk::generation).
+// Into world, standing at feet: once in each world, which is made as the map begins (walk::begin).
 inline void add(body & b, const walk_player::player_world & world, const int32_t feet[3]) {
 	b.world = world;
 	b.mover = pmove::player {};
@@ -135,8 +135,12 @@ inline bool clear_line(walk_player::player_world & world, const int32_t a[3], co
 	return world.level->clear(fa, fb);
 }
 // The line from a toward b through the level alone, the bodies left out: whether it met it, and where
-// it got to into b.
-inline bool probe_level(walk_player::player_world & world, const int32_t a[3], int32_t b[3]) {
+// it got to into b. normal, if given, is the way out of what it met, Q14.
+inline void way_out(const pmove::trace_result & tr, int32_t * normal) {
+	for (int i = 0; normal && i < 3; i++)
+		normal[i] = tr.normal[i].raw >> 2;
+}
+inline bool probe_level(walk_player::player_world & world, const int32_t a[3], int32_t b[3], int32_t * normal = nullptr) {
 	using pmove::F;
 	F fa[3], fb[3];
 	for (int i = 0; i < 3; i++) {
@@ -144,21 +148,26 @@ inline bool probe_level(walk_player::player_world & world, const int32_t a[3], i
 		fb[i] = F::from_raw(b[i]);
 	}
 	const pmove::trace_result tr = world.probe_level(fa, fb);
+	way_out(tr, normal);
 	if (tr.hit)
 		for (int i = 0; i < 3; i++)
 			b[i] = tr.endpos[i].raw;
 	return tr.hit;
 }
 // The line from a toward b, stopped by the first thing it meets, the level or a body (world's own
-// left out): whether it met one, and where it got to into b.
-inline bool probe(walk_player::player_world & world, const int32_t a[3], int32_t b[3]) {
+// left out): whether it met one, where it got to into b, and into body whether that was a body. normal as above.
+inline bool probe(walk_player::player_world & world, const int32_t a[3], int32_t b[3], bool * body = nullptr, int32_t * normal = nullptr) {
 	using pmove::F;
 	F fa[3], fb[3];
 	for (int i = 0; i < 3; i++) {
 		fa[i] = F::from_raw(a[i]);
 		fb[i] = F::from_raw(b[i]);
 	}
+	const int bodies = world.body_hits;
 	const pmove::trace_result tr = world.probe(fa, fb);
+	way_out(tr, normal);
+	if (body)
+		*body = world.body_hits != bodies;
 	if (tr.hit)
 		for (int i = 0; i < 3; i++)
 			b[i] = tr.endpos[i].raw;

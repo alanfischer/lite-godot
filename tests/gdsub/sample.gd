@@ -27,7 +27,12 @@ func run() -> void:
 	for i in range(2, 9, 3): out(i)
 	for i in range(5, -6, -2):
 		out(i)
-	var n := 0
+	# Its end is worked out once, whatever the loop does to it.
+	var n := 3
+	for i in range(n * 2):
+		n -= 1
+		out(i)
+	n = 0
 	while true:
 		n += 1
 		if n % 2 == 0:
