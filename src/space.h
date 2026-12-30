@@ -32,8 +32,8 @@ inline int32_t part(int32_t whole, int32_t ms, int32_t all_ms) { return whole ? 
 
 // The square root of v, rounded down: v's top 32 bits' root, then the bits below it one by
 // one, each a 32 x 32 -> 64 multiply (a 64-bit root bit by bit took a game's creatures on the GBA a
-// fifth of their time).
-inline int64_t isqrt(int64_t v) {
+// fifth of their time). One copy of it, whoever calls it: some are in memory with little room.
+__attribute__((noinline)) inline int64_t isqrt(int64_t v) {
 	if (v <= 0)
 		return 0;
 	const uint64_t u = static_cast<uint64_t>(v);

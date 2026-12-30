@@ -100,7 +100,8 @@ uint8_t index_of[cached_sheets][fog_steps + 1][16];
 uint16_t made[cached_sheets]; // bit step: index_of[slot][step] is made
 uint32_t of_sheets; // sprites::generation() when they were
 
-void forget_colours() {
+COLD void forget_colours() {
+	of_sheets = sprites::generation();
 	for (int & s : slot_sheet)
 		s = -1;
 }
@@ -154,6 +155,9 @@ int lit(uint16_t under, int r, int g, int b) {
 	return sum_index[key];
 }
 
+// What only beams need is in functions of its own, in the cartridge: a game may have what is round them in faster memory
+// (sprite_ram.ld), and no beams.
+
 // The middle of a beam's stretch, which stands for it: the leaf it is in is the beam's.
 struct middle {
 	int32_t at[3];
@@ -162,6 +166,8 @@ struct middle {
 			at[i] = it[0].feet[i] / 2 + it[1].feet[i] / 2;
 	}
 };
+COLD int beam_leaf(const sprites::item * it) { return leaf_at(middle(it).at, 0); }
+COLD bool beam_reached(const sprites::item * it) { return renderer::reached(middle(it).at); }
 
 // The walk has reached leaf l: what it has left undrawn of each sprite there's cell is where the
 // sprite can show.
@@ -174,7 +180,7 @@ void reached(int l) {
 		if (s.leaf != l || s.mask >= 0)
 			continue;
 		const bool beam = s.it->sheet == sprites::beam_sheet;
-		if (!renderer::reached(beam ? middle(s.it).at : s.it->feet))
+		if (!(beam ? beam_reached(s.it) : renderer::reached(s.it->feet)))
 			continue;
 		sprites::quad q;
 		if (!(beam                                     ? sprites::place_beam(to, s.it[0].feet, s.it[1].feet, s.it->radius, s.at, q)
@@ -339,7 +345,7 @@ void draw_spot(const plot_base & base, const sprites::placed & at, int x0, int x
 }
 
 // A stretch of a beam: its light, and along the middle its core's, 3/8 as wide.
-void draw_beam(const plot_base & base, const shown & s, int r, int g, int b, int white) {
+COLD void draw_beam(const plot_base & base, const shown & s, int r, int g, int b, int white) {
 	uint8_t xa[renderer::max_rows], xb[renderer::max_rows];
 	corners_of(s)->rows(s.y0, s.y1, xa, xb);
 	for (int y = s.y0; y < s.y1; y++) {
@@ -400,10 +406,8 @@ void ahead(const sprites::item * items, int n) {
 	pool_used = 0;
 	renderer::leaf_reached = reached;
 	renderer::through_later(true); // draw() has them, among the sprites
-	if (of_sheets != sprites::generation()) {
-		of_sheets = sprites::generation();
+	if (of_sheets != sprites::generation())
 		forget_colours();
-	}
 	for (int i = 0; i < n && count < max_shown; i++) {
 		sprites::sheet_info info;
 		if (items[i].sheet == sprites::beam_end)
@@ -413,7 +417,7 @@ void ahead(const sprites::item * items, int n) {
 			list[count++] = shown { &items[i], -1, {}, 0, 0, 0, 0, -1, nullptr, 0 };
 			continue;
 		}
-		const int leaf = items[i].sheet == sprites::beam_sheet ? leaf_at(middle(items + i).at, 0) : leaf_of(items[i].feet);
+		const int leaf = items[i].sheet == sprites::beam_sheet ? beam_leaf(items + i) : leaf_of(items[i].feet);
 		if (leaf <= 0)
 			continue;
 		list[count++] = shown { &items[i], leaf, {}, 0, 0, 0, 0, -1, nullptr, 0 };
