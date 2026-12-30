@@ -89,7 +89,7 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `src/hud.cpp`, `hud.h` | the HUD font and the frame-rate text (`hud::tenths`) |
 | `src/flight.h` | turning, looking and flying |
 | `src/walk_player.h` | the player's world: level, tick, the eye between ticks; and which simulator (hop::lite with room for `WALK_BODIES`, 24, of the player's and the game's bodies, or full hop with `WALK_HOP`) |
-| `src/ladders.h` | the map's ladders as trigger bodies, whether the player is on one, and by which face |
+| `src/ladders.h` | the map's ladders as trigger bodies, whether the player is on one, and by which face; and a pole of the game's own to climb |
 | `src/walk_script.h` | the player's start and input, and the walk's test script |
 | `src/lite_world.h`, `hull_blob.h`, `ground_trace.h` | the level as a `hop::lite` traceable: the map's hulls and its ground |
 | `src/sprites.cpp`, `sprites.h` | the sprite sheets; where a sprite or a spot (a shot, a burst) lands on the screen (`place`, `place_spot`); the scaling of a frame onto the screen (`lay`, then `raster` through a platform's plotter); and drawing them in software at the screen's own resolution over the scaled-up frame, fogged and (with `RENDER_DEPTH`) hidden behind what is nearer |

@@ -6,6 +6,7 @@
 #pragma once
 #include <stdint.h>
 
+#include "ladders.h"
 #include "render.h"
 #include "walk_player.h"
 
@@ -44,7 +45,10 @@ pmove::config & how();
 // The player itself, for what moves it besides its own walking (pushers.h).
 pmove::player & body();
 
-// Whether the last tick had the player on a ladder.
+// What the player climbs besides the map's ladders: none, till the game puts one there (ladders.h).
+ladders::pole & pole();
+
+// Whether the last tick had the player on a ladder, or that.
 bool on_ladder();
 
 // The player's world: the simulator, the level, the ladders, and the player's body (self). Others share it

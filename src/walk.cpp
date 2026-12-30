@@ -34,6 +34,7 @@ uint32_t generation_ = 0;
 pmove::player player_, prev_;
 pmove::config how_ = walk_player::config;
 ladders::triggers ladders_;
+ladders::pole pole_;
 bool on_ladder_ = false;
 F ladder_normal_[3] {}; // of the one the player is on
 
@@ -48,7 +49,7 @@ void reset_world(const pmove::player & p) {
 void tick_with(pmove::command c) {
 	prev_ = player_;
 	const bool was_on = on_ladder_;
-	c.on_ladder = on_ladder_ = ladders_.on(*world_, player_, hulls_, ladder_normal_);
+	c.on_ladder = on_ladder_ = ladders_.on(*world_, player_, hulls_, ladder_normal_) || pole_.on(player_, ladder_normal_);
 	if (on_ladder_) {
 		pmove::detail::copy(c.ladder_normal, ladder_normal_);
 		if (!was_on) // it catches the player, however fast they come
@@ -67,6 +68,7 @@ bool init(const uint8_t * map, const uint8_t * hulls) {
 	brushes::find(map);
 	ground_ = map::ground_of(map);
 	ladders_.find(map);
+	pole_ = ladders::pole {};
 	level_ = walk_player::make_level(level_mem_, map, ground_, hulls_);
 	walk_script::start_pose s = walk_script::start_of(map);
 	return place_eye(s.eye);
@@ -110,6 +112,7 @@ void push(const int32_t vel[3]) {
 
 pmove::config & how() { return how_; }
 pmove::player & body() { return player_; }
+ladders::pole & pole() { return pole_; }
 bool on_ladder() { return on_ladder_; }
 player_world * world() { return world_; }
 uint32_t generation() { return generation_; }
