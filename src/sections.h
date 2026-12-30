@@ -11,8 +11,12 @@
 #define IWRAM_DRAW __attribute__((target("arm"), section(".iwram_draw"), noinline)) // the same, as IWRAM_ROWS
 #define IWRAM_CODE __attribute__((target("arm"), section(".iwram"), noinline)) // ARM, in Thumb files too
 #define SMALL __attribute__((optimize("Os"))) // where IWRAM is wanted more than the time
-#define WARM __attribute__((section(".warm"), noinline)) // run each frame: the sprites' video memory, if sprite_ram.ld has it
-#define WARM_BRUSH __attribute__((section(".warm.brush"), noinline)) // the same, for brushes that move
+// Run each frame: the sprites' video memory, if sprite_ram.ld has it. Thumb, for its 16-bit bus; or ARM, where there are
+// 64-bit products.
+#define WARM __attribute__((target("thumb"), section(".warm"), noinline))
+#define WARM_ARM __attribute__((target("arm"), section(".warm"), noinline))
+#define WARM_BRUSH __attribute__((target("thumb"), section(".warm.brush"), noinline)) // the same, for brushes that move
+#define WARM_BRUSH_ARM __attribute__((target("arm"), section(".warm.brush"), noinline))
 #define COLD __attribute__((section(".rom_text"), noinline)) // run once a frame or less: ROM
 #define COLD_INLINE __attribute__((section(".rom_text.inline"), noinline)) // the same, for an inline function
 #else
@@ -24,7 +28,9 @@
 #define IWRAM_DRAW __attribute__((noinline))
 #define SMALL
 #define WARM
+#define WARM_ARM
 #define WARM_BRUSH
+#define WARM_BRUSH_ARM
 #define COLD
 #define COLD_INLINE
 #endif

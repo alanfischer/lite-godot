@@ -11,5 +11,6 @@
 *libc.a:*memset.o(.text .text.*)
 *libc.a:*strcmp.o(.text .text.*)
 *sprites.o(.text._ZN7sprites7info_of* .text._ZN7sprites9column_of* .text._ZN7sprites8frame_of* .text._ZN7sprites7in_view*)
-*sprites_gba.o(.text.*3lit* .text.*10colours_of* .text.*5aheadE* .text.*7reached*)
+*sprites_gba.o(.text.*3lit* .text.*5aheadE*)
 *hud.o(.text._ZN3hud3cat* .text._ZN3hud4utoa* .text._ZN3hud4text* .text.*12draw_strokes*)
+*loop.o(.text._ZN4loop5frameEv)

@@ -49,14 +49,14 @@ enum key_bits {
 
 // Mode 4. The renderer draws into a buffer not on the screen; queue() has the vertical blank's
 // interrupt show it (gba::screens) and goes on to the next at once, with no wait for the blank,
-// where there is a buffer free. In the half-rows view there are four: each page's top and bottom
-// 80 rows, the bottom shown by BG2's reference row. The other views, and the pictures, fill a page,
+// where there is a buffer free. In the half-rows view there are three, so there always is: a page's top and bottom
+// 80 rows, the bottom shown by BG2's reference row, and the other's top. The other's bottom has textures. The other views, and the pictures, fill a page,
 // so there are two, and the one queued has to be shown before the other can be drawn over: hidden() waits
 // for that, not queue(), so that the world's ticks, which come first, have the time.
-int buffers = 2; // 2 or 4
+int buffers = 2; // 2 or 3
 int drawing = 1; // the buffer drawn into, or -1 till hidden() finds the next
 uint16_t * page(int p) { return reinterpret_cast<uint16_t *>(0x06000000 + p * 0xA000); }
-uint16_t * buffer(int b) { return buffers == 4 ? page(b >> 1) + (b & 1) * 80 * renderer::width : page(b); }
+uint16_t * buffer(int b) { return buffers == 3 ? page(b >> 1) + (b & 1) * 80 * renderer::width : page(b); }
 // The buffer to draw: one neither on the screen nor queued, once there is one.
 uint16_t * hidden() {
 	while (drawing < 0) {
@@ -69,8 +69,8 @@ uint16_t * hidden() {
 	}
 	return buffer(drawing);
 }
-uint16_t dispcnt_of(int b) { return static_cast<uint16_t>(4 | 0x400 | ((buffers == 4 ? b >> 1 : b) ? 0x10 : 0)); } // mode 4, BG2
-int32_t bg2y_of(int b) { return buffers == 4 && (b & 1) ? 80 << 8 : 0; }
+uint16_t dispcnt_of(int b) { return static_cast<uint16_t>(4 | 0x400 | ((buffers == 3 ? b >> 1 : b) ? 0x10 : 0)); } // mode 4, BG2
+int32_t bg2y_of(int b) { return buffers == 3 && (b & 1) ? 80 << 8 : 0; }
 uint16_t display() { return dispcnt_of(gba::screens.shown); }
 void wait_vblank() {
 	while (REG_VCOUNT >= 160) {
@@ -101,6 +101,7 @@ void use_buffers(int n) {
 	}
 	wait_vblank(); // the switch below between frames
 	buffers = n;
+	renderer::texture_slots(reinterpret_cast<uint8_t *>(page(1) + 80 * renderer::width), n == 3 ? 4 : 0);
 	REG_IME = 0;
 	gba::screens.shown = 0;
 	REG_DISPCNT = dispcnt_of(0);
@@ -146,7 +147,7 @@ int num_views() { return ::num_views; }
 const view & view_of(int v) { return views[v]; }
 
 void show_view(int v) {
-	use_buffers(views[v].rows == 80 ? 4 : 2);
+	use_buffers(views[v].rows == 80 ? 3 : 2);
 	REG_BG2PA = 0x100;
 	REG_BG2PD = views[v].rows == 80 ? 0x80 : 0x100; // show each row twice
 	gba_sprites::set_row_px(views[v].rows == 80 ? 2 : 1);

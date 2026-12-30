@@ -6,6 +6,7 @@
 #              platform_gba.cpp needs of a game
 #   MAPS       its maps' blobs (convert.py's), for the renderer's limits
 #   TEX_RAM    bytes of EWRAM for a map's textures, if they fit (by default 80 KB): 0 for a game whose don't
+#   GAME_ARCH  the game's code: -mthumb, or -marm if that is faster (below)
 #   HOP_GODOT, HOP, PMOVE   where hop-godot, hop and pmove-godot are (by default beside lite-godot)
 #
 # $(eval $(call gba_rom,name,TITLE,FLAGS,CODE)) makes $(B)/name.gba, platform_gba.cpp compiled with
@@ -95,15 +96,14 @@ $(B)/walk.o: $(NE)/walk.cpp $(HDRS)
 $(B)/hull_walk.o: $(NG)/hull_walk.cpp $(HDRS)
 	$(CXX) $(CXXFLAGS) -marm -Os -c $< -o $@
 
-# The game, with its creatures' walks and their line of sight, is ARM too: Thumb has no 32 x 32 -> 64
-# multiply, so each fixed16 product, and each divide by a constant, would be a library call.
+# The game is Thumb, which the cartridge's 16-bit bus is quicker with; or ARM (GAME_ARCH := -marm), if it has many 32 x 32 -> 64
+# products (each fixed16 one, and each divide by a constant), which in Thumb are library calls.
+GAME_ARCH ?= -mthumb
 $(B)/game.o: $(GAME)/game.cpp $(HDRS)
-	$(CXX) $(CXXFLAGS) -marm -c $< -o $@
-$(B)/loop.o: $(NE)/loop.cpp $(HDRS)
-	$(CXX) $(CXXFLAGS) -marm -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(GAME_ARCH) -c $< -o $@
 
 # Everything else is Thumb, in the cartridge.
-$(B)/hud.o $(B)/sprites.o: $(B)/%.o: $(NE)/%.cpp $(HDRS)
+$(B)/hud.o $(B)/sprites.o $(B)/loop.o: $(B)/%.o: $(NE)/%.cpp $(HDRS)
 	$(CXX) $(CXXFLAGS) -mthumb -c $< -o $@
 $(B)/sprites_gba.o $(B)/sound_gba.o $(B)/fixed16_gba.o: $(B)/%.o: $(NG)/%.cpp $(HDRS)
 	$(CXX) $(CXXFLAGS) -mthumb -c $< -o $@

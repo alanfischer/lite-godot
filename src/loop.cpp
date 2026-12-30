@@ -12,6 +12,7 @@
 #include "brushes.h"
 #include "hud.h"
 #include "platform.h"
+#include "sections.h"
 #include "walk.h"
 #include "walk_player.h"
 
@@ -81,7 +82,7 @@ void settle() {
 	memcpy(flown_before, cam.pos, sizeof flown_before);
 }
 
-void draw_hud(renderer::pixel * fb) {
+WARM_ARM void draw_hud(renderer::pixel * fb) {
 	char line[16], num[16];
 	hud::cat(hud::cat(line, hud::tenths(shown_fps10, num)), " FPS"); // the only line at the top
 #ifdef RENDER_DEPTH

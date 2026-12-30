@@ -67,11 +67,11 @@ void dot(renderer::pixel * fb, int x, int y, uint8_t c, uint16_t * over) {
 }
 
 #ifndef RENDER_WIDE
-// The frame's pixels each glyph sets, from its top left: first the lit ones, each of its own two rows
-// tall, then its shadow's, a pixel right and down, where it isn't lit.
+// The frame's pixels each glyph sets, as bytes from its top left, two to a word: first the lit ones, each of its own two
+// rows tall, then its shadow's, a pixel right and down, where it isn't lit. An odd last one is there twice.
 struct strokes {
-	uint8_t lit = 0, all = 0;
-	uint16_t at[44] = {};
+	uint32_t at[23] = {};
+	uint8_t lit = 0, all = 0; // words
 };
 constexpr strokes strokes_of(uint32_t g) {
 	bool on[11][4] = {};
@@ -80,15 +80,23 @@ constexpr strokes strokes_of(uint32_t g) {
 			if (g & (1u << (14 - row * 3 - col)))
 				on[row * 2][col] = on[row * 2 + 1][col] = true;
 	strokes s;
+	int n = 0; // halves of a word
+	auto add = [&](int x, int y) {
+		const uint32_t at = static_cast<uint32_t>(y * renderer::width + x) * sizeof(renderer::pixel);
+		s.at[n >> 1] = n & 1 ? (s.at[n >> 1] & 0xFFFF) | at << 16 : at | at << 16;
+		n++;
+	};
 	for (int y = 0; y < 11; y++)
 		for (int x = 0; x < 4; x++)
 			if (on[y][x])
-				s.at[s.all++] = static_cast<uint16_t>(y * renderer::width + x);
-	s.lit = s.all;
+				add(x, y);
+	n = (n + 1) & ~1;
+	s.lit = static_cast<uint8_t>(n / 2);
 	for (int y = 1; y < 11; y++)
 		for (int x = 1; x < 4; x++)
 			if (on[y - 1][x - 1] && !on[y][x])
-				s.at[s.all++] = static_cast<uint16_t>(y * renderer::width + x);
+				add(x, y);
+	s.all = static_cast<uint8_t>((n + 1) / 2);
 	return s;
 }
 constexpr int first_glyph = ' ', num_glyphs = '_' - first_glyph;
@@ -103,17 +111,24 @@ constexpr stroke_table all_strokes() {
 }
 constexpr stroke_table table = all_strokes();
 
-IWRAM_CODE void draw_strokes(renderer::pixel * p, const strokes & s, renderer::pixel c) {
-	const uint16_t * at = s.at;
-	const uint16_t * const lit = at + s.lit, * const all = at + s.all;
-	while (at < lit)
-		p[*at++] = c;
-	while (at < all)
-		p[*at++] = renderer::pixel_of(black);
+IWRAM_CODE void draw_strokes(renderer::pixel * p, const strokes & s, uint32_t c) {
+	const uint32_t * at = s.at;
+	const uint32_t * const lit = at + s.lit, * const all = at + s.all;
+	auto put = [p](uint32_t to, uint32_t colour) { renderer::put(*reinterpret_cast<renderer::pixel *>(reinterpret_cast<uint8_t *>(p) + to), colour); };
+	for (; at < lit; at++) {
+		const uint32_t two = *at;
+		put(two & 0xFFFF, c);
+		put(two >> 16, c);
+	}
+	for (; at < all; at++) {
+		const uint32_t two = *at;
+		put(two & 0xFFFF, black);
+		put(two >> 16, black);
+	}
 }
 
 // A glyph wholly on the grid.
-void whole_glyph(renderer::pixel * p, char ch, renderer::pixel c) {
+void whole_glyph(renderer::pixel * p, char ch, uint8_t c) {
 	const int i = upper(ch) - first_glyph;
 	if (i > 0 && i < num_glyphs)
 		draw_strokes(p, table.of[i], c);
@@ -126,7 +141,7 @@ int text(renderer::pixel * fb, int x, int y, const char * s, uint8_t colour, uin
 	for (; *s; s++, x += 4) {
 #ifndef RENDER_WIDE
 		if (!over && x >= 0 && x + 4 <= columns && y >= 0 && y + 11 <= renderer::max_rows) {
-			whole_glyph(fb + y * renderer::width + x, *s, renderer::pixel_of(colour));
+			whole_glyph(fb + y * renderer::width + x, *s, colour);
 			continue;
 		}
 #endif
