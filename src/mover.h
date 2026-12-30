@@ -150,15 +150,18 @@ inline bool probe_level(walk_player::player_world & world, const int32_t a[3], i
 	return tr.hit;
 }
 // The line from a toward b, stopped by the first thing it meets, the level or a body (world's own
-// left out): whether it met one, and where it got to into b.
-inline bool probe(walk_player::player_world & world, const int32_t a[3], int32_t b[3]) {
+// left out): whether it met one, where it got to into b, and into body whether that was a body.
+inline bool probe(walk_player::player_world & world, const int32_t a[3], int32_t b[3], bool * body = nullptr) {
 	using pmove::F;
 	F fa[3], fb[3];
 	for (int i = 0; i < 3; i++) {
 		fa[i] = F::from_raw(a[i]);
 		fb[i] = F::from_raw(b[i]);
 	}
+	const int bodies = world.body_hits;
 	const pmove::trace_result tr = world.probe(fa, fb);
+	if (body)
+		*body = world.body_hits != bodies;
 	if (tr.hit)
 		for (int i = 0; i < 3; i++)
 			b[i] = tr.endpos[i].raw;
