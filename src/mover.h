@@ -20,6 +20,7 @@ struct body {
 	// Its last tick left it where it was, still on dry ground, wanting to go nowhere: pmove's next
 	// would too, while nothing comes near (move).
 	bool settled = false;
+	bool parked = false; // out of the way (park), till it is placed again
 };
 // The box's centre is this far over the feet (pmove's feet_below_origin, hull 1's).
 constexpr int32_t body_feet = pmove::feet_below_origin << 16;
@@ -27,6 +28,7 @@ constexpr int32_t body_feet = pmove::feet_below_origin << 16;
 inline void place(body & b, const int32_t feet[3]) {
 	for (int i = 0; i < 3; i++)
 		b.mover.origin[i] = pmove::F::from_raw(feet[i] + (i == 1 ? body_feet : 0));
+	b.parked = false;
 }
 // Into world, standing at feet: once in each world, which is made as the map begins (walk::begin).
 inline void add(body & b, const walk_player::player_world & world, const int32_t feet[3]) {
@@ -39,8 +41,9 @@ inline void add(body & b, const walk_player::player_world & world, const int32_t
 }
 // Out of everyone's way, far under the map: unseen, or gone.
 inline void park(body & b) {
-	if (!b.in)
+	if (!b.in || b.parked)
 		return;
+	b.parked = true;
 	pmove::player away = b.mover;
 	away.origin[1] = pmove::F::from_int(-30000);
 	for (pmove::F & v : away.velocity)
@@ -60,7 +63,7 @@ inline bool near(const int32_t p[3], const int32_t feet[3]) {
 }
 
 // A tick of a body: pmove's ticks, 50 ms at most each, from feet with vel, wishing across
-// the ground at vel's own speed and way (creature.gd's _steer_toward_velocity), under gravity
+// the ground at vel's own speed and way (as addons/lite/actor.gd's _movement does), under gravity
 // if it falls; then feet and vel where pmove left them. floor: it stands on something; wall: what
 // was in its way took half its speed or more; either may be null. It can't push the player, and
 // the player can't push it.

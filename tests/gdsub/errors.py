@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 GDSUB = os.path.join(HERE, "..", "..", "tools", "gdsub.py")
 
 HOST = '''extends RefCounted
+var asked = 2
 func say(who: int, line: int) -> void:
 	pass
 func near(metres: float) -> bool:
@@ -44,7 +45,24 @@ CASES = [
     ("func f() -> int:\n\treturn true\n", 3, "return a int, not a bool"),
     ("var hp := 10:\n\tset(v):\n\t\thp = v\n", 2, "setters and getters"),
     ("func run() -> void:\n\tif 1:\n\t\tpass\n", 3, "a condition must be a bool"),
+    ("func run() -> void:\n\tvar who := null\n", 3, "give who a type"),
+    ("func run(who: Node3D) -> void:\n\tif who < null:\n\t\tpass\n", 3, "can't compare Node3D with null"),
+    ("func run(who: Node3D) -> void:\n\tvar at := who.position\n", 3, "only an enum's values"),
+    ("func run(who: Node3D) -> void:\n\tsay(who, 1)\n", 3, "say()'s who is int, not Node3D"),
+    ("func run() -> void:\n\tsuper.run()\n", 3, "no script this one extends has a run() to call"),
+    ("func run() -> void:\n\tasked = 1\n", 3, "asked needs its type written out"),
     ("func run() -> void:\n\tfor x in [1, 2]:\n\t\tpass\n", 3, "for goes over a range() only"),
+]
+
+
+# (the base script, the script on it, the script and line that are wrong, what the error must say)
+CHAINS = [
+    ("var hp := 1\n", "var hp := 2\n", "script.gd:2:", "base.gd has a hp already"),
+    ("enum A { X }\n", "enum B { X }\n", "script.gd:2:", "would be the same name in C++"),
+    ("func f(x: int) -> void:\n\tpass\n", "func f(x: float) -> void:\n\tpass\n", "script.gd:2:", "f overrides base.gd's"),
+    ("@abstract func f() -> void\n", "func f() -> void:\n\tsuper.f()\n", "script.gd:3:", "no script this one extends has a f()"),
+    ("func f() -> void:\n\tvar a := []\n", "func g() -> void:\n\tpass\n", "base.gd:3:", "'[' is not in the subset"),
+    ("@abstract func say(who: int, line: int) -> void\n", "func g() -> void:\n\tpass\n", "base.gd:2:", "the host has a say() already"),
 ]
 
 
@@ -63,6 +81,15 @@ def main():
             if r.returncode == 0 or want not in r.stderr or where not in r.stderr:
                 failed += 1
                 print(f"FAIL: {body!r}\n  wanted {where} ... {want}\n  got: {r.stderr.strip() or 'no error'}")
+        for base, body, where, want in CHAINS:
+            for name, on, text in (("base.gd", "host.gd", base), ("script.gd", "base.gd", body)):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(f'extends "{on}"\n' + text)
+            r = subprocess.run([sys.executable, GDSUB, os.path.join(d, "script.gd"), os.path.join(d, "out.h"), "--namespace", "t"],
+                               capture_output=True, text=True)
+            if r.returncode == 0 or want not in r.stderr or where not in r.stderr:
+                failed += 1
+                print(f"FAIL: {body!r} on {base!r}\n  wanted {where} ... {want}\n  got: {r.stderr.strip() or 'no error'}")
         with open(os.path.join(d, "plain.gd"), "w") as f:
             f.write("extends RefCounted\nfunc run() -> void:\n\tpass\n")
         r = subprocess.run([sys.executable, GDSUB, os.path.join(d, "plain.gd"), os.path.join(d, "out.h"),
@@ -70,9 +97,16 @@ def main():
         if r.returncode == 0 or "extend the host by its path" not in r.stderr:
             failed += 1
             print(f"FAIL: a script with no host\n  got: {r.stderr.strip() or 'no error'}")
+        with open(os.path.join(d, "plain.gd"), "w") as f:  # constants alone need none
+            f.write("enum A { X }\nconst SPEED := 1.5\n")
+        r = subprocess.run([sys.executable, GDSUB, os.path.join(d, "plain.gd"), os.path.join(d, "out.h"),
+                            "--namespace", "t"], capture_output=True, text=True)
+        if r.returncode != 0 or "SPEED = Host::lit(1.5)" not in open(os.path.join(d, "out.h")).read():
+            failed += 1
+            print(f"FAIL: a script of constants alone\n  got: {r.stderr.strip() or 'no constant'}")
     if failed:
-        sys.exit(f"gdsub errors: {failed} of {len(CASES) + 1} wrong")
-    print(f"gdsub errors: {len(CASES) + 1} scripts outside the subset, each refused where it steps out")
+        sys.exit(f"gdsub errors: {failed} of {len(CASES) + len(CHAINS) + 1} wrong")
+    print(f"gdsub errors: {len(CASES) + len(CHAINS) + 1} scripts outside the subset, each refused where it steps out")
 
 
 main()

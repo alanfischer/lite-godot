@@ -77,6 +77,9 @@ A game with a check or a demo of its own puts them in `check_gba.h` and `demo_gb
 | `src/app.h` | what the loop needs of a game (above) |
 | `src/space.h`, `floor.h`, `angle.h` | integer distances, directions, turning, dice; the floor under a place |
 | `src/mover.h` | a creature's body in the player's world, moved by pmove; lines of sight |
+| `src/actor.h`, `addons/lite/actor.gd` | someone in the world as a shared script sees and moves them (below), on the devices and in Godot |
+| `src/thing.h`, `addons/lite/thing.gd` | something lying, thrown or in flight, the same way |
+| `src/onlooker.h` | what both of those see of everyone else |
 | `src/shots.h` | what is thrown or fired: its flight, what it meets, its burst |
 | `src/vec.h` | what a script's `Vector3` is in its C++ |
 | `src/draw_list.h`, `caption.h` | a frame's sprites, sorted; a spoken line, wrapped and paged |
@@ -141,13 +144,28 @@ becomes a class template over it (`Story<host>`) and calls the host's functions 
 host keeps to what only the game can know or do, so that the logic, and with it most of what could
 differ, stays in the one script.
 
+A shared script can extend another shared script, override its functions and call `super`; gdsub makes one class of the
+whole chain. What it leaves `@abstract` each build brings: a script on top in Godot, a function of the host in C++.
+
+A creature needs no host of its own: the engine has one, the **actor**. `addons/lite/actor.gd` is a
+`PmoveCharacter3D` (pmove-godot's) with the functions a script needs (`move`, `touched`, `turn_toward`, `clear_line`,
+`animate`, `place_of` someone else...), and `src/actor.h` is the same in C++, over `mover.h`. A game links `addons/lite`
+into its own `addons/`, writes `creature.gd` on the actor, and keeps what only Godot has (skins, sounds) in a script that
+extends that. Wanderyn's `creature.gd`, `soldier.gd`, `darkling.gd` and `golem.gd` are made that way.
+
+What moves by physics rather than by itself, a weapon to pick up or a shot, has the **thing** in the same way:
+`addons/lite/thing.gd`, a `RigidBody3D`, and `src/thing.h`. A script sees where it is and who is there to be hurt; how
+it flies, falls and looks it leaves abstract. Wanderyn's `weapon.gd` and `bolt.gd` are made that way.
+
+A script of constants alone (a player's speeds) needs no host at all.
+
 The host also chooses what the script's floats are: single precision, or whole thousandths, so that
 the script runs in integers on the devices. A real times a real is refused for now, because a host's
 real may be a plain integer; a fixed-point real type would allow it.
 
 For a game object, `--forward` writes the C++ host too: each function hands on to one of the same
 name on the object's body. The object's rules are then a brain in GDScript, and its body is a node in
-Godot and a struct on the devices. Wanderyn's darklings, golem, pickups, weapons and crossbow bolts
+Godot and a struct on the devices. Wizard Wars' pickups and spells
 are made that way.
 
 Two copies of a host can still drift apart, so play the same scenarios through both and compare:
