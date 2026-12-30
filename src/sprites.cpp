@@ -38,6 +38,7 @@ struct sheet {
 constexpr int max_sets = 32, per_set = 16; // max_sets: loop.cpp's max_loaded
 const header * sets_[max_sets];
 int num_sets = 0;
+uint32_t generation_ = 0;
 
 const anim_info * anims_of(const header * h) { return reinterpret_cast<const anim_info *>(h + 1); }
 const sheet * sheets_of(const header * h) { return reinterpret_cast<const sheet *>(anims_of(h) + h->anims); }
@@ -80,7 +81,11 @@ bool add(const uint8_t * blob, int anims) {
 	return true;
 }
 
-void clear() { num_sets = 0; }
+void clear() {
+	num_sets = 0;
+	generation_++;
+}
+uint32_t generation() { return generation_; }
 
 int sheet_of(const char * name) {
 	for (int k = 0; k < num_sets; k++)

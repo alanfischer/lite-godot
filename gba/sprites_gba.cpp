@@ -89,6 +89,12 @@ inline void rgb_of(uint16_t c, int & r, int & g, int & b) {
 int slot_sheet[cached_sheets]; // -1: free
 uint8_t index_of[cached_sheets][fog_steps + 1][16];
 uint16_t made[cached_sheets]; // bit step: index_of[slot][step] is made
+uint32_t of_sheets; // sprites::generation() when they were
+
+void forget_colours() {
+	for (int & s : slot_sheet)
+		s = -1;
+}
 
 const uint8_t * colours_of(int sheet, int step, const sprites::sheet_info & info, uint8_t * out) {
 	int slot = 0;
@@ -345,6 +351,10 @@ void ahead(const sprites::item * items, int n) {
 	pool_used = 0;
 	renderer::leaf_reached = reached;
 	renderer::through_later(true); // draw() has them, among the sprites
+	if (of_sheets != sprites::generation()) {
+		of_sheets = sprites::generation();
+		forget_colours();
+	}
 	for (int i = 0; i < n && count < max_shown; i++) {
 		sprites::sheet_info info;
 		if (items[i].sheet != sprites::spot_sheet && sprites::info_of(items[i].sheet, info) &&
@@ -425,8 +435,7 @@ void set_row_px(int px) { row_px = px; }
 
 void set_palette(const uint16_t * colours) {
 	pal = colours;
-	for (int & s : slot_sheet)
-		s = -1;
+	forget_colours();
 	for (uint32_t & m : sum_made)
 		m = 0;
 	for (spot & s : spot_of)

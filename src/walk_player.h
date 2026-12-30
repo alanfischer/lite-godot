@@ -82,9 +82,9 @@ inline player_world world_for(sim_slot & sim, lite_world::level * level, const p
 	return w;
 }
 
-// One tick of the player, and its body after it.
-inline void tick(pmove::player & p, const pmove::command & c, player_world & world) {
-	pmove::tick(p, c, world, config);
+// One tick of the player, moving as k says, and its body after it.
+inline void tick(pmove::player & p, const pmove::command & c, player_world & world, const pmove::config & k = config) {
+	pmove::tick(p, c, world, k);
 	world.place(p);
 }
 

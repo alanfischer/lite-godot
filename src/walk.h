@@ -38,6 +38,9 @@ void origin(int32_t o[3]);
 // Adds vel (Q16 map units a second) to the player's velocity: a blast's push.
 void push(const int32_t vel[3]);
 
+// How the player moves, from its next tick on: the game's player_config.h, till the game changes it.
+pmove::config & how();
+
 // The player itself, for what moves it besides its own walking (pushers.h).
 pmove::player & body();
 

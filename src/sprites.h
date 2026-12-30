@@ -44,6 +44,8 @@ struct screen {
 // packed for a list of anims animations, or if there are too many.
 bool add(const uint8_t * blob, int anims);
 void clear();
+// How often clear() has been called: a sheet's number may be another's since.
+uint32_t generation();
 // The sheet named name ("Bob"), or -1.
 int sheet_of(const char * name);
 // The column of sheet s's anim a that shows ms into it: looping, or played once (its last column

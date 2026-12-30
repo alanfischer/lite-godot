@@ -32,6 +32,7 @@ lite_world::level * level_ = nullptr;
 player_world * world_ = nullptr;
 uint32_t generation_ = 0;
 pmove::player player_, prev_;
+pmove::config how_ = walk_player::config;
 ladders::triggers ladders_;
 bool on_ladder_ = false;
 F ladder_normal_[3] {}; // of the one the player is on
@@ -54,7 +55,7 @@ void tick_with(pmove::command c) {
 			for (F & v : player_.velocity)
 				v = F {};
 	}
-	walk_player::tick(player_, c, *world_);
+	walk_player::tick(player_, c, *world_, how_);
 }
 
 } // namespace
@@ -107,6 +108,7 @@ void push(const int32_t vel[3]) {
 		player_.velocity[i] += F::from_raw(vel[i]);
 }
 
+pmove::config & how() { return how_; }
 pmove::player & body() { return player_; }
 bool on_ladder() { return on_ladder_; }
 player_world * world() { return world_; }
