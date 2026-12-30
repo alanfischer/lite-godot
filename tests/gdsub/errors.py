@@ -97,6 +97,13 @@ def main():
         if r.returncode == 0 or "extend the host by its path" not in r.stderr:
             failed += 1
             print(f"FAIL: a script with no host\n  got: {r.stderr.strip() or 'no error'}")
+        with open(os.path.join(d, "plain.gd"), "w") as f:  # constants alone need none
+            f.write("enum A { X }\nconst SPEED := 1.5\n")
+        r = subprocess.run([sys.executable, GDSUB, os.path.join(d, "plain.gd"), os.path.join(d, "out.h"),
+                            "--namespace", "t"], capture_output=True, text=True)
+        if r.returncode != 0 or "SPEED = Host::lit(1.5)" not in open(os.path.join(d, "out.h")).read():
+            failed += 1
+            print(f"FAIL: a script of constants alone\n  got: {r.stderr.strip() or 'no constant'}")
     if failed:
         sys.exit(f"gdsub errors: {failed} of {len(CASES) + len(CHAINS) + 1} wrong")
     print(f"gdsub errors: {len(CASES) + len(CHAINS) + 1} scripts outside the subset, each refused where it steps out")

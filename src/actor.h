@@ -5,13 +5,10 @@
 //                                                                  // what the script leaves abstract
 //
 // Every function and variable a script can reach is as actor.gd's of the same name. What only the
-// game knows (who there is) it asks of World, the game's own, which knows them by its own Node: someone, or
-// nobody ({}), with == and !=.
+// game knows (who there is) it asks of World, the game's own: what onlooker.h does, and
 //
-//   node player()
-//   bool here(node), attacks(node)         there and alive; hurting whoever touches them
+//   bool attacks(node)                     hurting whoever touches them
 //   int32_t kind_of(node)                  -1 for nobody
-//   space::vec place_of(node)              their feet
 //   void hurt(node, int32_t amount, node by)
 //   int touching(node me, node * out, int most)   whoever me stands against now
 //   bool crowded(node me)                  someone near enough to me to be stood on (mover.h's)
@@ -21,13 +18,13 @@
 // and of Look, how the script's animations are drawn: static int sheet_anim(int anim), the sprite sheet's number for
 // it, and static uint32_t once_ms(int anim), how long it lasts played once.
 //
-// The script's floats are thousandths: metres as millimetres, seconds as milliseconds. Integer only.
+// Integer only.
 #pragma once
 #include <stdint.h>
 
 #include "angle.h"
 #include "mover.h"
-#include "space.h"
+#include "onlooker.h"
 #include "sprites.h"
 #include "vec.h"
 
@@ -40,14 +37,13 @@ template <class World, class Node> struct crowd {
 	bool operator()() const { return world->crowded(me); }
 };
 
-template <class World, class Node, class Look> struct actor {
+template <class World, class Node, class Look> struct actor : onlooker<World, Node> {
 	using real = int32_t;
 	using vec = space::vec;
 	using node = Node;
-	static constexpr real lit(double v) { return static_cast<real>(v * 1000 + (v < 0 ? -0.5 : 0.5)); }
+	using onlooker<World, Node>::world;
 
 	// The game's side: who this is, whether they are on this map, how they are drawn.
-	World * world = nullptr;
 	node me {};
 	bool there = false;
 	int sheet = -1;
@@ -86,11 +82,8 @@ template <class World, class Node, class Look> struct actor {
 		if (x * x + z * z >= int64_t(space::metre >> 8) * (space::metre >> 8) / 10000) // 0.01 m
 			space::turn(yaw, yaw_of(way.x, way.z), int64_t(rate) * dt / 1000, 1);
 	}
-	vec facing() const { return { space::mul(space::metre, space::way_x(yaw >> 8)), 0, space::mul(space::metre, space::way_z(yaw >> 8)) }; }
+	vec facing() const { return vec::ahead(yaw >> 8); }
 
-	bool here(node who) const { return world->here(who); }
-	node player() const { return world->player(); }
-	vec place_of(node who) const { return world->place_of(who); }
 	int32_t kind_of(node who) const { return world->kind_of(who); }
 	bool attacks(node who) const { return world->attacks(who); }
 	void hurt(node who, real amount) { world->hurt(who, amount, me); }

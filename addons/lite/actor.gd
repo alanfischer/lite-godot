@@ -12,7 +12,6 @@ extends PmoveCharacter3D
 ## alone, which names its animations (_anim_name) and defines what the shared one leaves abstract.
 
 @export_group("Actor")
-@export var gravity_multiplier: float = 1.5
 ## The capsule it is given if its scene has no CollisionShape3D.
 @export var hull_radius: float = 0.3
 @export var hull_height: float = 1.5
@@ -33,12 +32,17 @@ var weightless: bool = false
 
 var animation_player: AnimationPlayer = null
 
-var _gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity")
+## How fast everyone who isn't weightless falls: the project's gravity, unless the game says otherwise.
+static var gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity")
+
+var _others: Array[Node] = []
 
 
 func _ready() -> void:
 	add_to_group(&"actors")
-	animation_player = _find_animation_player(self)
+	var players := find_children("*", "AnimationPlayer", true, false)
+	if not players.is_empty():
+		animation_player = players[0]
 	_make_hull()
 	solid = solid
 	config = _movement()
@@ -62,7 +66,7 @@ func tick(_dt: float) -> void:
 func move(dt: float) -> void:
 	if not solid:
 		return
-	config.gravity = 0.0 if weightless else _gravity * gravity_multiplier
+	config.gravity = 0.0 if weightless else gravity
 	var wish := flat(velocity)
 	var speed := wish.length()
 	if speed < 0.01:
@@ -115,6 +119,16 @@ func place_of(who: Node3D) -> Vector3:
 	return who.global_position
 
 
+## How many actors there are, and number i, which holds till others() is asked again.
+func others() -> int:
+	_others = get_tree().get_nodes_in_group(&"actors")
+	return _others.size()
+
+
+func other(i: int) -> Node3D:
+	return _others[i] as Node3D
+
+
 ## Their own kind(), -1 for what has none.
 func kind_of(who: Node3D) -> int:
 	return who.kind() if who and who.has_method(&"kind") else -1
@@ -150,7 +164,7 @@ func animate_once(anim: int) -> void:
 		return
 	animation_player.stop()
 	if animation_player.has_animation(anim_name):
-		animation_player.get_animation(anim_name).loop_mode = Animation.LOOP_NONE
+		_set_loop(anim_name, false)
 		animation_player.play(anim_name)
 
 
@@ -190,19 +204,17 @@ func _anim_name(_anim: int) -> String:
 func play_animation(anim_name: String, loop: bool = true) -> void:
 	if animation_player == null or not animation_player.has_animation(anim_name):
 		return
-	animation_player.get_animation(anim_name).loop_mode = Animation.LOOP_LINEAR if loop else Animation.LOOP_NONE
+	_set_loop(anim_name, loop)
 	if animation_player.current_animation != anim_name:
 		animation_player.play(anim_name, 0.3)
 
 
-func _find_animation_player(node: Node) -> AnimationPlayer:
-	for child in node.get_children():
-		var found := child as AnimationPlayer
-		if found == null:
-			found = _find_animation_player(child)
-		if found:
-			return found
-	return null
+## Only as it changes: setting it, even to what it was, has every player of the model make its tracks anew.
+func _set_loop(anim_name: String, loop: bool) -> void:
+	var mode := Animation.LOOP_LINEAR if loop else Animation.LOOP_NONE
+	var anim := animation_player.get_animation(anim_name)
+	if anim.loop_mode != mode:
+		anim.loop_mode = mode
 
 
 func _make_hull() -> void:

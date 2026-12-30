@@ -14,7 +14,7 @@ const READY: bool = true
 const NOWHERE := Vector3.ZERO
 const SKYWARD := Vector3(0.0, 1.5, 0.0)
 
-var count := 0
+@export var count := 0
 var total: float = 0.0
 var facing: Dir = Dir.NORTH
 var place: Vector3

@@ -21,7 +21,7 @@ The subset, and its C++:
                                   so two enums can't have a value of the same name); Name.size()
                                   is Name_size, and Name_names[] holds the values' names
     const X := 3 / Y: float = ..  constexpr; a float constant is the host's real, a static member
-    var x: T = e, var x := e      a member, or a local in a function
+    var x: T = e, var x := e      a member (@export or not), or a local in a function
     func f(a: T, ...) -> T:       a member function
     if/elif/else, while, pass, break, continue, return
     for i in range(n), range(a, b), range(a, b, step)
@@ -40,6 +40,8 @@ The subset, and its C++:
     They are in Godot's axes, y up, in every host, though a host may hold them in a scale of its
     own. Host::vec needs those operators (vec * real) and functions, to start at zero, and
     make(real, real, real), get_x(), get_y() and get_z().
+
+A script of enums and constants alone needs no host, and extends nothing.
 
 A script may extend another script of the subset (extends "creature.gd"), which extends the host
 or yet another. A host is where the chain ends: it extends no path, but a class (RefCounted, a node).
@@ -388,6 +390,8 @@ def parse(text, path, host=False):
             continue
         c = Cursor(ln.toks, path, ln.number)
         abstract = False
+        if not host and c.at("@") and [t.text for t in c.toks[c.i + 1:c.i + 3]] == ["export", "var"]:
+            c.i += 2  # the editor's business
         if not host and c.at("@") and c.peek(1) is not None and c.peek(1).text == "abstract":
             c.i += 2
             if c.done():  # of the class under it
@@ -1321,8 +1325,8 @@ class Writer:
 
         on = "".join(f", on {r}" for r in reversed(script_rels[:-1]))
         head = [
-            f"// Made by lite-godot's tools/gdsub.py from {script_rel}{on}, whose host is {host_rel}: edit",
-            "// those, not this. gdsub.py --check says whether it is up to date.",
+            f"// Made by lite-godot's tools/gdsub.py from {script_rel}{on}, {f'whose host is {host_rel}' if host_rel else 'which has no host'}: edit",
+            f"// {'those' if host_rel else 'that'}, not this. gdsub.py --check says whether it is up to date.",
             "//",
         ] + [f"//{d[2:]}".rstrip() for d in s.doc] + [
             "#pragma once",
@@ -1422,7 +1426,9 @@ def read_chain(path, root):
                 return chain, host
         script = parse(text, path)
         if not script.extends:
-            raise Error(f'{path}: extend a host script by its path: extends "host.gd"')
+            if script.vars or script.funcs:
+                raise Error(f'{path}: extend a host script by its path: extends "host.gd"')
+            return [script], parse("", None, host=True)
         chain.insert(0, script)
         if script.extends.startswith("res://"):
             path = os.path.join(root, script.extends[len("res://"):])
@@ -1447,7 +1453,7 @@ def main():
         root = a.root or project_root(a.script)
         rel = lambda p: os.path.relpath(p, root).replace(os.sep, "/")
         chain, host = read_chain(a.script, root)
-        out = Writer(chain, host, a.namespace, a.forward).write([rel(c.path) for c in chain], rel(host.path))
+        out = Writer(chain, host, a.namespace, a.forward).write([rel(c.path) for c in chain], host.path and rel(host.path))
     except Error as e:
         sys.exit(f"gdsub: {e}")
     if a.check:
