@@ -123,7 +123,7 @@ bool info_of(int s, sheet_info & out) {
 	const header * h = set_of(s);
 	if (!h)
 		return false;
-	out = sheet_info { h->cell, h->below, h->flags, sheets_of(h)[s % per_set].colours };
+	out = sheet_info { h->cell, h->below, h->flags, sheets_of(h)[s % per_set].colours, h->span };
 	return true;
 }
 
