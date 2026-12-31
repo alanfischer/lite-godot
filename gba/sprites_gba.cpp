@@ -367,16 +367,20 @@ COLD void draw_beam(const plot_base & base, const shown & s, int r, int g, int b
 	}
 }
 
-// A sheet on the screen in the square at the view's right end, as tall as the view, as the
-// calculator draws it (sprites.cpp's draw): square on the screen, so as many columns across as
-// the screen's lines down over two (a column is two pixels wide).
+// A sheet on the screen in the square at the view's bottom right, its span (Q16) times as tall as the view,
+// as the calculator draws it (sprites.cpp's draw): square on the screen, so as many columns across as the
+// screen's lines down over two (a column is two pixels wide). A taller one reaches further left, and above
+// the view; one wider than the view, made for a wider one, has its middle at the view's.
 void draw_on_screen(uint16_t * fb, const sprites::item & it) {
 	sprites::sheet_info info;
 	const uint8_t * f = sprites::frame_of(it.sheet, it.column, it.dir);
 	if (!f || !sprites::info_of(it.sheet, info))
 		return;
-	const int rows = renderer::view_rows(), across = view_lines / 2;
-	const sprites::placed at { int64_t(renderer::width - across) << 16, 0, int64_t(across) << 16, int64_t(rows) << 16,
+	const int rows = renderer::view_rows();
+	const int64_t reach = info.span > 0 ? info.span : 1 << 16;
+	const int64_t across = view_lines / 2 * reach, tall = rows * reach;
+	const int64_t left = (int64_t(renderer::width) << 16) - across;
+	const sprites::placed at { left < 0 ? left / 2 : left, (int64_t(rows) << 16) - tall, across, tall,
 		renderer::near_plane };
 	uint8_t scratch[16];
 	static const uint32_t all[mask_words] = { ~0u, ~0u, ~0u, ~0u }; // nearer than everything, so with no mask
@@ -385,7 +389,7 @@ void draw_on_screen(uint16_t * fb, const sprites::item & it) {
 		t = static_cast<uint8_t>(rows);
 	const masked m { fb, all, 0, 0, tops, colours_of(it.sheet, 0, info, scratch) };
 	sprites::laid l;
-	if (sprites::lay(f, info.cell, at, renderer::width - across, renderer::width, 0, rows, l))
+	if (sprites::lay(f, info.cell, at, 0, renderer::width, 0, rows, l))
 		draw_columns(l, m);
 }
 

@@ -78,6 +78,7 @@ struct sheet_info {
 	int cell, below; // the cell's pixels across and up, and those under the origin
 	uint16_t flags;
 	const uint16_t * colours; // 16, RGB565; 0 is never drawn
+	int32_t span; // Q16 map units a cell covers; on the screen, times the view's height, 0 for as tall as it
 };
 bool info_of(int s, sheet_info & out);
 // Column c of sheet s seen from direction d (as sprites.py lays a frame out), or null.
